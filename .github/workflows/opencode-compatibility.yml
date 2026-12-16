@@ -103,7 +103,7 @@ jobs:
 
           existing="$(
             gh issue list --repo "$GITHUB_REPOSITORY" --label compatibility --state open --limit 100 --json number,body,author \
-              | jq -r --arg marker "$marker" 'map(select(.author.login == "github-actions[bot]" and ((.body // "") | contains($marker))) | .number) | first // empty'
+              | jq -r --arg marker "$marker" 'map(select(.author.login == "app/github-actions" and ((.body // "") | contains($marker))) | .number) | first // empty'
           )"
           if [[ -n "$existing" ]]; then
             gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.md
@@ -134,7 +134,7 @@ jobs:
 
           numbers="$(
             gh issue list --repo "$GITHUB_REPOSITORY" --label compatibility --state open --limit 100 --json number,body,author \
-              | jq -r --arg marker "$marker" '.[] | select(.author.login == "github-actions[bot]" and ((.body // "") | contains($marker))) | .number'
+              | jq -r --arg marker "$marker" '.[] | select(.author.login == "app/github-actions" and ((.body // "") | contains($marker))) | .number'
           )"
           if [[ -n "$numbers" ]]; then
             while IFS= read -r number; do
