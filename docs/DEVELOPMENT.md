@@ -4,14 +4,16 @@ The toolchain is pinned in `mise.toml`, Bun manages dependencies through `bun.lo
 
 ## Commands
 
-- `mise install --locked`: install the pinned Bun and Node.
-- `mise exec --locked -- bun install`: install locked dependencies.
-- `mise exec --locked -- bun run validate`: typecheck and run the tests.
-- `mise exec --locked -- bun run pack:inspect`: list what the npm package would contain.
+- `mise install`: install the pinned Bun and Node.
+- `mise exec -- bun install`: install locked dependencies.
+- `mise exec -- bun run validate`: typecheck and run the tests.
+- `mise exec -- bun run pack:inspect`: list the files that would be included in a package tarball.
+
+CI uses `--locked` for both `mise` and `bun`. Omit it locally when the global mise config declares tools outside this repository's lockfile.
 
 ## Run a local checkout
 
-Add the checkout's absolute path to `plugins` in the OpenCode configuration. OpenCode loads a local plugin directory from `index.ts` at its root, which re-exports `src/index.ts`; published installs use the `exports` entry in `package.json` instead.
+Add the checkout's absolute path to `plugins` in the OpenCode configuration. There is no published package. OpenCode loads the plugin directory from `index.ts` at its root, which re-exports `src/index.ts`; there is no build step.
 
 ## Test against a live OpenCode
 
@@ -44,9 +46,7 @@ Remove the test worktrees and stop the test server afterwards.
 
 ## Releases
 
-Pushing to `main` runs CI (`.github/workflows/ci.yml`). The publish workflow (`.github/workflows/publish-npm.yml`) validates and publishes to npm with provenance whenever `package.json` carries a version that isn't on npm yet, so bump `version` with every functional change.
-
-Publishing uses npm trusted publishing (OIDC), so the repository holds no npm token. The package's trusted publisher on npmjs.com names this repository and `publish-npm.yml`; renaming the workflow file breaks publishing until that setting is updated.
+Pushing to `main` runs CI (`.github/workflows/ci.yml`), which typechecks the project, runs the tests, and inspects the package payload. There is no npm publishing. OpenCode loads the local checkout directly, so no release step is needed.
 
 ## Upgrading OpenCode
 

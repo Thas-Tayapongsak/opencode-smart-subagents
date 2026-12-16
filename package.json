@@ -1,6 +1,7 @@
 {
   "name": "opencode-smart-subagents",
   "version": "0.3.0",
+  "private": true,
   "description": "Two-way subagents for OpenCode 2: children that message and question their parent, steering, peer messages, batches, context forks, and isolated worktrees.",
   "license": "MIT",
   "author": "Shariq Riaz",
@@ -14,11 +15,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/shariqriazz/opencode-smart-subagents.git"
+    "url": "git+https://github.com/Thas-Tayapongsak/opencode-smart-subagents.git"
   },
-  "homepage": "https://github.com/shariqriazz/opencode-smart-subagents#readme",
+  "homepage": "https://github.com/Thas-Tayapongsak/opencode-smart-subagents#readme",
   "bugs": {
-    "url": "https://github.com/shariqriazz/opencode-smart-subagents/issues"
+    "url": "https://github.com/Thas-Tayapongsak/opencode-smart-subagents/issues"
   },
   "exports": {
     ".": "./src/index.ts"
@@ -31,9 +32,6 @@
   ],
   "engines": {
     "node": ">=22.19.0"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",

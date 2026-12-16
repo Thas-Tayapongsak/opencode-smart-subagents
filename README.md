@@ -2,19 +2,20 @@
 
 Two-way subagents for [OpenCode 2](https://opencode.ai). A child can send its parent updates and questions while it works, the parent can steer it mid-run, children can message each other, and writers can run in isolated git worktrees that you merge back.
 
+This project started as a fork of
+[shariqriazz/opencode-smart-subagents](https://github.com/shariqriazz/opencode-smart-subagents).
+
 The plugin replaces OpenCode's built-in `subagent` tool with a compatible version: same name, same inputs, and the same result metadata and report messages, so anything that reads subagent results, such as the `opencode-smart-compaction` plugin, keeps working. Everything else is added on top.
 
 ## Install
 
-Add the plugin to `plugins` in `~/.config/opencode/opencode.json`, then restart the OpenCode service so it loads:
+This project is not published to npm. Add the local checkout's absolute path to `plugins` in `~/.config/opencode/opencode.json`, then restart the OpenCode service so it loads:
 
 ```jsonc
 {
-  "plugins": ["opencode-smart-subagents"]
+  "plugins": ["/absolute/path/to/opencode-smart-subagents"]
 }
 ```
-
-To run a local checkout instead, list its absolute path, for example `"/home/me/projects/opencode-smart-subagents"`.
 
 ## What the agent gets
 
@@ -65,7 +66,10 @@ Pass options with the object form of the plugin entry:
 ```jsonc
 {
   "plugins": [
-    { "package": "opencode-smart-subagents", "options": { "resultDelivery": "queue" } }
+    {
+      "package": "/absolute/path/to/opencode-smart-subagents",
+      "options": { "resultDelivery": "queue" }
+    }
   ]
 }
 ```
