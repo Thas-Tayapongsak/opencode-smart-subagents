@@ -37,4 +37,6 @@ Run `mise exec -- bun run validate` before every commit. The full command list a
 
 ## Commit format
 
-Write every commit subject as `<type>(scope): <short-description>`.
+- Write every commit subject as `<type>(scope): <short-description>`.
+- End every commit message you write with an `Assisted-by` trailer: `Assisted-by: <model name or slug> (<harness or client name>)`.
+
