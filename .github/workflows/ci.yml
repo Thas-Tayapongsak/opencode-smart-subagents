@@ -13,9 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v3
         with:
           cache: true
-      - run: mise exec --locked -- bun install --frozen-lockfile
+      - run: mise exec --locked -- bun install --frozen-lockfile --ignore-scripts
       - run: mise exec --locked -- bun run validate
       - run: mise exec --locked -- bun run pack:inspect
