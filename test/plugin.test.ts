@@ -74,6 +74,7 @@ function fakeContext() {
   };
 
   const ctx = {
+    app: { name: "opencode", version: "0.0.0", channel: "local" },
     options: {},
     location: { directory: "/repo" },
     storage: {
@@ -189,9 +190,16 @@ const toolContext = (sessionID: string) => ({
 
 async function setupPlugin(fake: ReturnType<typeof fakeContext>, options: Record<string, unknown> = {}) {
   (fake.ctx as unknown as { options: unknown }).options = options;
-  const cleanup = await plugin.setup(fake.ctx);
-  const tool = (name: string) => fake.tools.find((candidate) => candidate.name === name)!;
-  return { cleanup, tool };
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  try {
+    const cleanup = await plugin.setup(fake.ctx);
+    const tool = (name: string) => fake.tools.find((candidate) => candidate.name === name)!;
+    return { cleanup, tool, warnings };
+  } finally {
+    console.warn = originalWarn;
+  }
 }
 
 // ---------- options ----------
@@ -345,6 +353,16 @@ test("load resumes watching stored children that were running", async () => {
 });
 
 // ---------- plugin ----------
+
+test("setup warns once when the running OpenCode version is unverified and still registers tools", async () => {
+  resetState();
+  const fake = fakeContext();
+  const { cleanup, warnings } = await setupPlugin(fake);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /\[opencode-smart-subagents\] OpenCode 0\.0\.0 is not verified/);
+  assert.ok(fake.tools.length > 0);
+  if (typeof cleanup === "function") await cleanup();
+});
 
 test("setup registers the tools and skill, and the context hook splits parent and child tools", async () => {
   resetState();

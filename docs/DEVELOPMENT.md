@@ -95,10 +95,12 @@ Afterward, stop the test server, delete the test root, and remove any worktrees 
 
 ## Upgrading OpenCode
 
-1. Raise `@opencode/plugin` in `devDependencies` and the `peerDependencies` floor in [package.json](../package.json), then run `mise exec -- bun install` (see [REFERENCE.md](REFERENCE.md#commands)).
-2. Recheck every item in [REFERENCE.md](REFERENCE.md#opencode-upgrade-checklist).
-3. Run validation and the live test above.
-4. Update the verified version and compatibility notes in [README.md](../README.md#compatibility) and any other document named by the triggers in [Documentation ownership](#documentation-ownership).
+1. Raise `@opencode/plugin` in `devDependencies` and the exact peer range in `peerDependencies` in [package.json](../package.json). Update [compatibility.json](../compatibility.json) with the verified OpenCode runtime version, `@opencode/plugin` version, exact peer range, and `YYYY-MM-DD` verification date.
+2. Run `mise exec -- bun install` (see [REFERENCE.md](REFERENCE.md#commands)). Then run `mise exec -- bun run compatibility:render` to regenerate the compatibility status block in [README.md](../README.md#compatibility). Complete these updates before validation. The test suite checks that both `package.json` dependencies and the README block match [compatibility.json](../compatibility.json).
+3. Recheck every item in [REFERENCE.md](REFERENCE.md#opencode-upgrade-checklist).
+4. Run validation and the live test above.
+5. Update the [compatibility contract](REFERENCE.md#compatibility-contract), the verified compatibility notes in [README.md](../README.md#compatibility), and any other document named by the triggers in [Documentation ownership](#documentation-ownership).
+6. Close the matching compatibility issue after verification. When the latest stable OpenCode release needs verification, the manual [OpenCode compatibility workflow](../.github/workflows/opencode-compatibility.yml) creates or updates a bot-authored issue. That issue is labeled `compatibility` and contains the `<!-- opencode-drift -->` marker. Close that workflow-generated issue once the new version is verified.
 
 Type checking does not cover session internals, event names, report metadata, or worktree behavior.
 
@@ -117,10 +119,10 @@ Each rule has one owning file; other documents link to the owner instead of copy
 
 | Document | Scope | Update when |
 | --- | --- | --- |
-| [README.md](../README.md) | End-user manual: what the plugin does, Quick start, task guides, tool and input reference, report delivery, options, limits, verified `@opencode/plugin` version and OpenCode compatibility notes, project history and credit, and license. | Installation, update, removal, or worktree steps, tools, inputs, options, report delivery, limits, verified versions, compatibility notes, credit, or license change. |
+| [README.md](../README.md) | End-user manual: what the plugin does, Quick start, task guides, tool and input reference, report delivery, options, limits, generated OpenCode compatibility status block and verified compatibility notes, project history and credit, and license. | Installation, update, removal, or worktree steps, tools, inputs, options, report delivery, limits, verified versions, compatibility status block, compatibility notes, credit, or license change. |
 | [AGENTS.md](../AGENTS.md) | Agent-facing operating rules and guardrails: document map, content and design placement rules, validation gate, approval constraints, and commit format. | Agent rules, document map, content or design guardrails, validation gate, approval constraints, or commit format change. |
 | [docs/TUTORIAL.md](TUTORIAL.md) | Tutorial for a first change. | First-change steps or tutorial walkthrough change. |
-| [docs/REFERENCE.md](REFERENCE.md) | Contributor lookup facts: repository map, commands and toolchain pins, CI flags, validation and test layout, module responsibilities, runtime invariants, compatibility contract, and the OpenCode upgrade checklist. | Commands, scripts, or toolchain pins change; CI flags or distribution behavior change; test layout changes; module responsibilities, runtime invariants, compatibility contract, or upgrade checklist change; or repository paths change. |
+| [docs/REFERENCE.md](REFERENCE.md) | Contributor lookup facts: repository map, commands and toolchain pins, CI workflows and flags, validation and test layout, module responsibilities, runtime invariants, compatibility contract, and the OpenCode upgrade checklist. | Commands, scripts, or toolchain pins change; CI workflows or flags change; distribution behavior changes; test layout changes; module responsibilities, runtime invariants, compatibility contract, or upgrade checklist change; or repository paths change. |
 | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | Explanation: design intent, child lifecycle and states, persisted state, worktree behavior, and decisions and trade-offs. | Child lifecycle, child states, persisted state, worktree behavior, or decisions and trade-offs change. |
 | [docs/DEVELOPMENT.md](DEVELOPMENT.md) | Contributor hub and how-to guides: reading order, branch and pull request workflow, local checkout setup, validation and test runs, POSIX and PowerShell live tests, upgrade procedure, documentation editing, and this ownership table. | Workflow, checkout, validation, or live-test steps change; upgrade procedure changes; documentation editing steps change; or document ownership changes. |
 

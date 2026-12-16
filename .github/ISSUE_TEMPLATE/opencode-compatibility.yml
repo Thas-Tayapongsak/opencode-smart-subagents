@@ -1,0 +1,50 @@
+name: OpenCode compatibility verification
+description: Report a new OpenCode release or unverified runtime behavior so the plugin can be verified against it.
+title: "OpenCode compatibility: "
+labels:
+  - compatibility
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a new OpenCode release that needs verification, or for behavior that differs on an unverified OpenCode runtime.
+  - type: input
+    id: opencode-version
+    attributes:
+      label: New OpenCode version
+      description: The OpenCode version to verify, written as a stable version such as 2.5.1.
+      placeholder: "2.5.1"
+    validations:
+      required: true
+  - type: input
+    id: current-state
+    attributes:
+      label: Last verified version or current compatibility state
+      description: The verified OpenCode runtime from compatibility.json, or "none" when no runtime version is verified yet. Include the verified @opencode/plugin version and peer range when known.
+      placeholder: "OpenCode runtime: none; @opencode/plugin: 2.0.29"
+  - type: textarea
+    id: affected-behavior
+    attributes:
+      label: Affected behavior
+      description: What differs from the documented plugin behavior?
+  - type: textarea
+    id: failing-scenarios
+    attributes:
+      label: Failing scenarios
+      description: List the concrete scenarios, tool calls, or errors that fail. Include logs or report shapes when available.
+  - type: markdown
+    attributes:
+      value: |
+        ## Verification
+
+        Follow the [OpenCode upgrade procedure](https://github.com/Thas-Tayapongsak/opencode-smart-subagents/blob/main/docs/DEVELOPMENT.md#upgrading-opencode) and recheck the [OpenCode upgrade checklist](https://github.com/Thas-Tayapongsak/opencode-smart-subagents/blob/main/docs/REFERENCE.md#opencode-upgrade-checklist). Run validation and the live test on a separate OpenCode server before marking this issue verified.
+  - type: checkboxes
+    id: verification
+    attributes:
+      label: Verification steps
+      description: Check each step as verification completes.
+      options:
+        - label: Update compatibility.json with the verified OpenCode version and date.
+        - label: Regenerate the README compatibility block with `bun run compatibility:render`.
+        - label: Update the peer range, dev dependency, and compatibility contract documentation.
+        - label: Close this compatibility issue when the new version is verified.

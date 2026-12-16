@@ -1,6 +1,12 @@
 # opencode-smart-subagents
 
+[![OpenCode compatibility workflow status](https://github.com/Thas-Tayapongsak/opencode-smart-subagents/actions/workflows/opencode-compatibility.yml/badge.svg)](https://github.com/Thas-Tayapongsak/opencode-smart-subagents/blob/main/.github/workflows/opencode-compatibility.yml)
+
 Two-way subagents for [OpenCode 2](https://opencode.ai). A child can send its parent updates and questions while it works, the parent can steer it mid-run, children can message each other, and writers can run in isolated git worktrees that you merge back.
+
+<!-- compatibility:start -->
+No OpenCode runtime version is verified yet. `@opencode/plugin` 2.0.29 is verified. All OpenCode releases are unverified. See [Compatibility](#compatibility).
+<!-- compatibility:end -->
 
 This is the end-user manual. It owns installation and use of the plugin, task guides, the tool and input reference, options, report delivery, limits, compatibility, credit, and license. The [documentation ownership table](docs/DEVELOPMENT.md#documentation-ownership) lists update triggers for every document.
 
@@ -183,8 +189,12 @@ Pass options with the object form of the plugin entry:
 
 ### Compatibility
 
-- Verified plugin API version: `@opencode/plugin` 2.0.29. This is the development dependency and the base of the `>=2.0.29` peer floor in [package.json](package.json). Other versions are unverified.
-- OpenCode runtime: no OpenCode application version is verified. OpenCode 2.5.1 is unverified. Known differences: native subagents always run in the background, and the core now sends completion reports. This plugin keeps a foreground default and a `background` flag. Compatibility with OpenCode 2.5.1 has not been verified.
+The compatibility status block at the top of this file is generated from [compatibility.json](compatibility.json). Do not edit it by hand.
+
+- Supported plugin API: `@opencode/plugin` 2.0.29, the exact version in `peerDependencies` and `devDependencies` in [package.json](package.json). Other versions are unverified.
+- OpenCode runtime: no OpenCode runtime version is verified yet. OpenCode 2.5.1 is unverified. At startup, the plugin reads the running version from OpenCode. It logs one warning when no runtime version is verified. It also warns when the running version is missing or not a standalone stable semver version such as `2.5.1`. Examples are `"local"` and `"unknown"`. It warns when the running major or minor version differs from the verified version. Patch releases of a verified major and minor version do not trigger the warning. The plugin still loads and registers its tools after the warning.
+- The manual [OpenCode compatibility workflow](.github/workflows/opencode-compatibility.yml) checks the latest stable OpenCode release and opens or updates a compatibility issue when verification is needed.
+- Known differences in OpenCode 2.5.1: native subagents always run in the background, and the core sends completion reports. This plugin keeps a foreground default and a `background` flag.
 
 ## How reports reach the parent
 

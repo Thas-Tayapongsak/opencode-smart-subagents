@@ -12,12 +12,16 @@ The toolchain is pinned in [mise.toml](../mise.toml). Bun manages dependencies t
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md): explanation of design intent, child lifecycle, worktree behavior, and decisions.
 - [docs/DEVELOPMENT.md](DEVELOPMENT.md): contributor hub and how-to guides.
 - [docs/REFERENCE.md](REFERENCE.md): this lookup reference.
+- [compatibility.json](../compatibility.json): records the verified OpenCode runtime version, verified `@opencode/plugin` version, exact peer range, and verification date.
 - [index.ts](../index.ts): directory entry that re-exports [src/index.ts](../src/index.ts).
 - [src/](../src): plugin source modules; responsibilities are in [Module responsibilities](#module-responsibilities).
+- [scripts/compatibility.ts](../scripts/compatibility.ts): compatibility registry CLI for `render`, `check`, and `drift`; details are in [Commands](#commands) and [Compatibility contract](#compatibility-contract).
 - [skills/smart-subagents/SKILL.md](../skills/smart-subagents/SKILL.md): bundled delegation playbook.
-- [test/plugin.test.ts](../test/plugin.test.ts): test suite; layout is in [Validation and tests](#validation-and-tests).
+- [test/plugin.test.ts](../test/plugin.test.ts) and [test/compatibility.test.ts](../test/compatibility.test.ts): test suites; layout is in [Validation and tests](#validation-and-tests).
 - [package.json](../package.json), [bun.lock](../bun.lock), [mise.toml](../mise.toml), [mise.lock](../mise.lock), and [tsconfig.json](../tsconfig.json): package scripts, dependency and toolchain pins, and TypeScript configuration.
 - [.github/workflows/ci.yml](../.github/workflows/ci.yml): CI workflow; commands and flags are in [CI](#ci).
+- [.github/workflows/opencode-compatibility.yml](../.github/workflows/opencode-compatibility.yml): manually run OpenCode compatibility drift workflow and issue management; details are in [CI](#ci).
+- [.github/ISSUE_TEMPLATE/opencode-compatibility.yml](../.github/ISSUE_TEMPLATE/opencode-compatibility.yml): issue form for OpenCode compatibility verification.
 - [LICENSE](../LICENSE): MIT license.
 
 ## Commands
@@ -27,9 +31,12 @@ The toolchain is pinned in [mise.toml](../mise.toml). Bun manages dependencies t
 - `mise exec -- bun run check`: typecheck with `tsc --noEmit -p tsconfig.json`.
 - `mise exec -- bun run test`: run `node --test test/*.test.ts`.
 - `mise exec -- bun run validate`: run `check`, then `test`, stopping if typechecking fails.
+- `mise exec -- bun run compatibility:render`: regenerate the README compatibility status block between `<!-- compatibility:start -->` and `<!-- compatibility:end -->` from [compatibility.json](../compatibility.json). It exits nonzero when either marker is missing or repeated.
+- `mise exec -- bun run compatibility:check`: validate the registry values, check that `package.json` `peerDependencies["@opencode/plugin"]` and `devDependencies["@opencode/plugin"]` match the registry, and check that the README status block matches the rendered block.
+- `mise exec -- node scripts/compatibility.ts drift <latest-version>`: compare the latest stable OpenCode version with the verified runtime by major and minor only. It exits 0 when up to date, 1 when verification is needed (including an unverified `null` runtime), and 2 for an invalid version or registry.
 - `mise exec -- bun run pack:inspect`: run `npm pack --dry-run --ignore-scripts`. It lists the files and size a tarball would contain, creates no tarball, and runs no lifecycle scripts. Run it after changing `package.json`, `files`, or `skills/`.
 
-CI passes `--locked` to `mise`, as shown in [CI](#ci). Locally, omit `--locked` when your global mise configuration declares tools that are not recorded in [mise.lock](../mise.lock); `--locked` warns or fails because those global tools are missing from this repository's lockfile.
+The validation workflow [.github/workflows/ci.yml](../.github/workflows/ci.yml) passes `--locked` to `mise`, as shown in [CI](#ci). The compatibility workflow passes `--locked` to its `node` command but leaves `mise latest opencode` unlocked because OpenCode is not recorded in [mise.lock](../mise.lock). Locally, omit `--locked` when your global mise configuration declares tools that are not in [mise.lock](../mise.lock). `--locked` warns or fails because those global tools are missing from this repository's lockfile.
 
 ## CI
 
@@ -38,6 +45,10 @@ Pushing to `main` or opening a pull request runs CI on `ubuntu-latest` in [.gith
 - `mise exec --locked -- bun install --frozen-lockfile --ignore-scripts`: `--locked` makes `mise` require the tool versions recorded in [mise.lock](../mise.lock), `--frozen-lockfile` makes Bun fail if [bun.lock](../bun.lock) would change, and `--ignore-scripts` skips package install scripts.
 - `mise exec --locked -- bun run validate`: `--locked` applies to `mise`; the script runs typechecking and then tests.
 - `mise exec --locked -- bun run pack:inspect`: `--locked` applies to `mise`; the script checks the package payload without creating a tarball.
+
+The [OpenCode compatibility workflow](../.github/workflows/opencode-compatibility.yml) is run manually with `workflow_dispatch`. Its concurrency group prevents overlapping runs. It has only `contents: read` and `issues: write` permissions. It resolves the latest stable OpenCode version with `mise latest opencode` and validates the version format. Then it runs `scripts/compatibility.ts drift` with `mise exec --locked -- node` and does not run OpenCode or live tests.
+
+When verification is needed, the workflow writes the step summary and fails the job so the compatibility badge reflects drift. It creates or updates one open issue labeled `compatibility` whose body contains `<!-- opencode-drift -->`. When the latest version matches the verified major and minor, it writes the step summary and closes matching issues with a short verified comment. Both queries match only open issues authored by `github-actions[bot]` whose body contains the marker. Manually created `compatibility` issues are not touched. The workflow does not create labels, so the repository needs a one-time `compatibility` label before it can open compatibility issues.
 
 There is no release or npm publish workflow. OpenCode loads the local checkout directly, and users install from a checkout as described in [README.md](../README.md#install).
 
@@ -49,11 +60,12 @@ There is no release or npm publish workflow. OpenCode loads the local checkout d
 mise exec -- node --test test/plugin.test.ts
 ```
 
-[test/plugin.test.ts](../test/plugin.test.ts) drives the plugin against an in-memory fake of the plugin context: tool registration and the parent and child tool split, background and foreground runs, questions, batches, peers, report delivery, and restart recovery. The worktree tests run real git commands in temporary repositories. The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases.
+[test/plugin.test.ts](../test/plugin.test.ts) drives the plugin against an in-memory fake of the plugin context, including the running OpenCode `app` version: tool registration and the parent and child tool split, background and foreground runs, questions, batches, peers, report delivery, restart recovery, and the startup compatibility warning. The worktree tests run real git commands in temporary repositories. The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases. [test/compatibility.test.ts](../test/compatibility.test.ts) tests version drift, status block rendering, shared registry validation, package and README consistency checks, CLI behavior, and the runtime warning helper without modifying repository files.
 
 ## Module responsibilities
 
-- [src/index.ts](../src/index.ts): plugin entry point. Registers the tools and bundled skill, adds the session context hook that controls tool visibility, and forwards server events to the coordinator.
+- [src/index.ts](../src/index.ts): plugin entry point. Registers the tools and bundled skill, emits the startup compatibility warning, adds the session context hook that controls tool visibility, and forwards server events to the coordinator.
+- [src/compatibility.ts](../src/compatibility.ts): stable version parsing, major/minor verification comparison, runtime compatibility warning text, shared registry validation, and runtime reading of [compatibility.json](../compatibility.json).
 - [src/tools.ts](../src/tools.ts): tool definitions for parents and children. `subagent` replaces OpenCode's built-in tool of the same name.
 - [src/coordinator.ts](../src/coordinator.ts): process-wide child state, persistence, completion watchers, report delivery, and event handling.
 - [src/messages.ts](../src/messages.ts): reads session context messages, gathers reports, errors, and forked transcripts, and builds child prompts.
@@ -74,8 +86,13 @@ mise exec -- node --test test/plugin.test.ts
 
 ## Compatibility contract
 
-This section covers the result metadata and message formats that consumer plugins read.
+This section covers the compatibility registry, runtime warning, and the result metadata and message formats that consumer plugins read.
 
+- [compatibility.json](../compatibility.json) records `verifiedOpenCode`, `verifiedPluginApi`, `peerRange`, and `verifiedAt`. The runtime and `compatibility:check` validate these fields with the same rules.
+- `verifiedOpenCode` and `verifiedAt` stay `null` until an OpenCode runtime version is verified. When `verifiedOpenCode` is set, `verifiedAt` must be a valid `YYYY-MM-DD` calendar date. When `verifiedOpenCode` is `null`, `verifiedAt` must be `null`.
+- The README compatibility status block between `<!-- compatibility:start -->` and `<!-- compatibility:end -->` is generated from `compatibility.json`. `compatibility:render` updates it and `compatibility:check` verifies it. Both commands handle LF and CRLF files, and `render` preserves the README newline style. The supported `@opencode/plugin` peer range is exact `2.0.29`. `package.json` `peerDependencies` must match `compatibility.json.peerRange`, and `devDependencies` must match `verifiedPluginApi`.
+- During plugin setup, the plugin reads the running version from `ctx.app.version` and the verified runtime from `compatibility.json`. It logs exactly one warning through the plugin warning logger when no runtime version is verified, and continues loading and registering tools. It also warns when the running version is missing or not a standalone stable semver version. Examples of non-standalone versions are `"local"`, `"unknown"`, `"v2.5.1"`, and `"2.5"`; standalone versions look like `2.5.1`. It warns when the running major or minor version differs from the verified version. A matching major and minor version does not warn, including a patch difference. Missing or malformed `compatibility.json` logs one warning and does not block plugin loading.
+- The compatibility workflow compares only the latest stable OpenCode major and minor with `verifiedOpenCode`. An unverified `null` value needs verification; patch differences alone do not.
 - `subagent` keeps OpenCode's built-in tool name and every input field that tool accepts.
 - The `subagent` tool result carries metadata fields `sessionID` and `status`. A foreground completion returns the report in `<subagent sessionID="..." state="completed">` ... `</subagent>` content with status `completed`; background starts, steering returns, and foreground question returns use status `running`.
 - `subagent_batch` result metadata carries `sessionIDs` and `status: "running"`.
@@ -89,6 +106,9 @@ This section covers the result metadata and message formats that consumer plugin
 
 This section is tied to the `@opencode/plugin` version in [package.json](../package.json). Recheck these paths and behaviors whenever that version is raised; type checking does not cover them. The upgrade procedure is in [DEVELOPMENT.md](DEVELOPMENT.md#upgrading-opencode).
 
+- [compatibility.json](../compatibility.json): update `verifiedOpenCode`, `verifiedPluginApi`, the exact `peerRange`, and the `YYYY-MM-DD` `verifiedAt` date. Run `mise exec -- bun run compatibility:render` to regenerate the README compatibility status block and `mise exec -- bun run compatibility:check` to verify consistency.
+- `package.json`: keep `peerDependencies["@opencode/plugin"]` equal to `compatibility.json.peerRange` at the exact tested version. Keep `devDependencies["@opencode/plugin"]` equal to `compatibility.json.verifiedPluginApi`.
+- `Plugin.Context.app.version`: the plugin reads the running OpenCode version from this field for the startup compatibility warning. Confirm the field still exists and returns the running version.
 - `packages/core/src/tool/plugin/subagent.ts`: the built-in tool's name, input fields, result metadata, and its `context` hook that appends available agents.
 - `packages/core/src/session/subagent-completion.ts`: the report message format and metadata the plugin mirrors.
 - `packages/core/src/plugin/host.ts`: `session.create` ignoring `location` when `parentID` is set, and which session methods the plugin context exposes.
@@ -100,6 +120,7 @@ This section is tied to the `@opencode/plugin` version in [package.json](../pack
 - The `session.execution.started` event and the `outcome` field on sessions.
 - Restart behavior: plugins load lazily per location, and sessions with pending inbox items do not wake after a restart.
 - Interrupted runs: `session.outcome` can describe the previous run during shutdown, so the coordinator checks the newest assistant error first.
+- After verification, close the matching workflow-generated compatibility issue after updating `compatibility.json` and regenerating the README status block.
 
 ## Related docs
 

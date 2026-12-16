@@ -27,6 +27,7 @@
   "files": [
     "src",
     "skills",
+    "compatibility.json",
     "README.md",
     "LICENSE"
   ],
@@ -37,10 +38,12 @@
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "node --test test/*.test.ts",
     "validate": "bun run check && bun run test",
+    "compatibility:render": "node scripts/compatibility.ts render",
+    "compatibility:check": "node scripts/compatibility.ts check",
     "pack:inspect": "npm pack --dry-run --ignore-scripts"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.0.29"
+    "@opencode/plugin": "2.0.29"
   },
   "peerDependenciesMeta": {
     "@opencode/plugin": {

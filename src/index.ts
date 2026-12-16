@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "@opencode/plugin";
+import { openCodeCompatibilityWarning, readCompatibilityRegistry } from "./compatibility.ts";
 import { handleEvent, load, state, type Ctx } from "./coordinator.ts";
 import { readSettings } from "./options.ts";
 import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_TOOLS } from "./prompt.ts";
@@ -36,6 +37,12 @@ export default {
     const shared = state();
     const settings = readSettings(ctx.options, warn);
     shared.delivery = settings.resultDelivery;
+    try {
+      const warning = openCodeCompatibilityWarning(ctx.app?.version, readCompatibilityRegistry().verifiedOpenCode);
+      if (warning) warn(warning);
+    } catch (error) {
+      warn(`could not read compatibility.json: ${String(error)}`);
+    }
     shared.contexts.add(ctx);
     void load(ctx);
 
