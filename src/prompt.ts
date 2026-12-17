@@ -1,4 +1,4 @@
-/** Every string the model reads: tool and parameter descriptions, tool results, and injected guidance. */
+/** Prompt text that shapes model behavior, including tool and parameter descriptions, injected notes, and shared message formats. */
 
 export const PARENT_TOOLS = [
   "subagent",
@@ -111,17 +111,19 @@ export const CHILD_SYSTEM_NOTE = [
 export const CHILD_PROMPT_PREFIX =
   "You are a subagent spawned by another session.";
 
-const attr = (value: string) =>
+const escapeAttribute = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/"/g, "'");
 
-export type ResultState = "completed" | "error" | "cancelled";
+export const PARENT_CONVERSATION_START = "<parent_conversation>";
+export const PARENT_CONVERSATION_END = "</parent_conversation>";
+export const CHILD_TASK_MARKER = "Task:";
 
 export function questionMessage(
   child: { id: string; description: string },
   question: string,
 ) {
   return [
-    `<subagent_question sessionID="${child.id}" description="${attr(child.description)}">`,
+    `<subagent_question sessionID="${child.id}" description="${escapeAttribute(child.description)}">`,
     question,
     "</subagent_question>",
     "The subagent is waiting. Answer with subagent_message, or ask the user when the decision needs their authority.",
@@ -132,14 +134,14 @@ export function updateMessage(
   child: { id: string; description: string },
   update: string,
 ) {
-  return `<subagent_update sessionID="${child.id}" description="${attr(child.description)}">\n${update}\n</subagent_update>`;
+  return `<subagent_update sessionID="${child.id}" description="${escapeAttribute(child.description)}">\n${update}\n</subagent_update>`;
 }
 
 export function peerMessage(
   from: { id: string; description: string },
   message: string,
 ) {
-  return `<peer_message sessionID="${from.id}" description="${attr(from.description)}">\n${message}\n</peer_message>`;
+  return `<peer_message sessionID="${from.id}" description="${escapeAttribute(from.description)}">\n${message}\n</peer_message>`;
 }
 
 const waitGuidance = (reports: "report message" | "report messages") =>

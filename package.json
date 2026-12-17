@@ -36,8 +36,8 @@
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",
-    "format": "prettier --write \"**/*.ts\"",
-    "format:check": "prettier --check \"**/*.ts\"",
+    "format": "prettier --write \"{*.json,.prettierrc.json}\" \"**/*.ts\"",
+    "format:check": "prettier --check \"{*.json,.prettierrc.json}\" \"**/*.ts\"",
     "test": "node --test test/*.test.ts",
     "validate": "bun run format:check && bun run check && bun run test",
     "compatibility:render": "node scripts/compatibility.ts render",

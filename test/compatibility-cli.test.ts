@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,59 +11,12 @@ import {
   renderCompatibilityBlock,
   replaceCompatibilityBlock,
 } from "../scripts/compatibility.ts";
-import {
-  needsVerification,
-  openCodeCompatibilityWarning,
-  parseStableVersion,
-  readCompatibilityRegistry,
-  validateRegistry,
-} from "../src/compatibility.ts";
+import { parseStableVersion } from "../src/compatibility.ts";
+import { runCli, writeCliFixture } from "./support/compatibility-cli.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const readJson = (name: string): any =>
   JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
-
-function writeCliFixture(options: {
-  registry: unknown;
-  readme: string;
-}): string {
-  const fixture = fs.mkdtempSync(
-    path.join(os.tmpdir(), "smart-subagents-compatibility-"),
-  );
-  fs.mkdirSync(path.join(fixture, "scripts"));
-  fs.mkdirSync(path.join(fixture, "src"));
-  fs.copyFileSync(
-    path.join(root, "scripts", "compatibility.ts"),
-    path.join(fixture, "scripts", "compatibility.ts"),
-  );
-  fs.copyFileSync(
-    path.join(root, "src", "compatibility.ts"),
-    path.join(fixture, "src", "compatibility.ts"),
-  );
-  fs.writeFileSync(
-    path.join(fixture, "compatibility.json"),
-    `${JSON.stringify(options.registry, null, 2)}\n`,
-  );
-  fs.copyFileSync(
-    path.join(root, "package.json"),
-    path.join(fixture, "package.json"),
-  );
-  fs.writeFileSync(path.join(fixture, "README.md"), options.readme);
-  return fixture;
-}
-
-function runCli(fixture: string, args: string[], cwd = fixture) {
-  const result = spawnSync(
-    process.execPath,
-    [path.join(fixture, "scripts", "compatibility.ts"), ...args],
-    { cwd, encoding: "utf8" },
-  );
-  return {
-    status: result.status,
-    stdout: result.stdout,
-    stderr: result.stderr,
-  };
-}
 
 test("evaluateDrift compares both products by major and minor and rejects skewed or invalid latest versions", () => {
   const cases = [
@@ -244,7 +195,11 @@ test("CLI check and render handle CRLF README files and render preserves line en
   const fixture = writeCliFixture({ registry, readme: stale });
   try {
     const mismatch = runCli(fixture, ["check"]);
-    assert.notEqual(mismatch.status, 0, "a stale CRLF block fails check");
+    assert.equal(mismatch.status, 1, "a stale CRLF block fails check");
+    assert.match(
+      mismatch.stderr,
+      /compatibility check failed: README\.md compatibility block does not match compatibility\.json; run "node scripts\/compatibility\.ts render"/,
+    );
 
     const first = runCli(fixture, ["render"]);
     assert.equal(first.status, 0, first.stderr);
@@ -327,7 +282,10 @@ test("CLI drift reports matching and drifting latest versions and rejects invali
     );
     const badRegistry = runCli(fixture, ["drift", "2.5.1", "2.5.1"], cwd);
     assert.equal(badRegistry.status, 2);
-    assert.match(badRegistry.stderr, /verifiedOpenCode/);
+    assert.match(
+      badRegistry.stderr,
+      /compatibility\.json "verifiedOpenCode" must be null or a stable version/,
+    );
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }
@@ -381,196 +339,4 @@ test("repository compatibility files are consistent and mismatches are reported"
     readme: "# Title\n",
   });
   assert.ok(missingMarkers.some((failure) => /exactly once/.test(failure)));
-});
-
-test("validateRegistry requires matching verifiedOpenCode, verifiedPluginApi, and peerRange versions", () => {
-  const verified = {
-    verifiedOpenCode: "2.5.1",
-    verifiedPluginApi: "2.5.1",
-    peerRange: "2.5.1",
-    verifiedAt: "2026-12-17",
-  };
-  assert.deepEqual(validateRegistry(verified), []);
-  assert.deepEqual(
-    validateRegistry({
-      verifiedOpenCode: null,
-      verifiedPluginApi: "2.0.29",
-      peerRange: "2.0.29",
-      verifiedAt: null,
-    }),
-    [],
-  );
-  assert.ok(
-    validateRegistry({
-      ...verified,
-      verifiedPluginApi: "2.0.29",
-      peerRange: "2.0.29",
-    }).some((error) => /verifiedOpenCode.*verifiedPluginApi/.test(error)),
-    "verifiedOpenCode must equal verifiedPluginApi when major and minor differ",
-  );
-  assert.ok(
-    validateRegistry({
-      ...verified,
-      verifiedPluginApi: "2.5.2",
-      peerRange: "2.5.2",
-    }).some((error) => /verifiedOpenCode.*verifiedPluginApi/.test(error)),
-    "verifiedOpenCode must equal verifiedPluginApi when the patch differs",
-  );
-  assert.ok(
-    validateRegistry({ ...verified, peerRange: "2.0.29" }).some((error) =>
-      /peerRange.*verifiedPluginApi/.test(error),
-    ),
-    "peerRange must equal verifiedPluginApi",
-  );
-  assert.ok(
-    validateRegistry({
-      verifiedOpenCode: null,
-      verifiedPluginApi: "2.0.29",
-      peerRange: "2.0.30",
-      verifiedAt: null,
-    }).some((error) => /peerRange.*verifiedPluginApi/.test(error)),
-    "peerRange must equal verifiedPluginApi without a verified runtime",
-  );
-});
-
-test("validateRegistry requires a valid date once a runtime is verified", () => {
-  const registry = readJson("compatibility.json");
-  const verified = {
-    verifiedOpenCode: "2.5.1",
-    verifiedPluginApi: "2.5.1",
-    peerRange: "2.5.1",
-    verifiedAt: "2026-12-17",
-  };
-  assert.deepEqual(validateRegistry(registry), []);
-  assert.deepEqual(validateRegistry(verified), []);
-  assert.deepEqual(
-    validateRegistry({ ...verified, verifiedAt: "2000-02-29" }),
-    [],
-    "400-year leap day",
-  );
-  assert.deepEqual(
-    validateRegistry({ ...verified, verifiedAt: "2024-02-29" }),
-    [],
-    "leap day",
-  );
-  assert.ok(
-    validateRegistry({ ...registry, verifiedOpenCode: "v2.5.1" }).length > 0,
-  );
-  assert.ok(validateRegistry({ ...registry, peerRange: "" }).length > 0);
-  assert.ok(validateRegistry({ ...registry, verifiedAt: "" }).length > 0);
-  assert.ok(
-    validateRegistry({ ...registry, verifiedAt: "2026-12-17" }).some((error) =>
-      /verifiedAt.*null.*verifiedOpenCode/.test(error),
-    ),
-  );
-  assert.ok(
-    validateRegistry({ ...verified, verifiedAt: null }).some((error) =>
-      /verifiedAt.*YYYY-MM-DD/.test(error),
-    ),
-  );
-  assert.ok(validateRegistry(null).length > 0);
-  for (const bad of [
-    "1900-02-29",
-    "0000-01-01",
-    "2026-00-10",
-    "2026-01-00",
-    "2026-02-29",
-    "2026-02-30",
-    "2026-04-31",
-    "2026-13-01",
-    "2026-12-1",
-    "2026-12-17T00:00:00Z",
-    "",
-    "not-a-date",
-  ]) {
-    const errors = validateRegistry({ ...verified, verifiedAt: bad });
-    assert.ok(
-      errors.some((error) => /verifiedAt.*YYYY-MM-DD/.test(error)),
-      bad,
-    );
-  }
-});
-
-test("readCompatibilityRegistry rejects semantically malformed registries", () => {
-  const dir = fs.mkdtempSync(
-    path.join(os.tmpdir(), "smart-subagents-registry-"),
-  );
-  const file = path.join(dir, "compatibility.json");
-  const valid = {
-    verifiedOpenCode: "2.5.1",
-    verifiedPluginApi: "2.5.1",
-    peerRange: "2.5.1",
-    verifiedAt: "2026-12-17",
-  };
-  try {
-    fs.writeFileSync(file, JSON.stringify(valid));
-    assert.deepEqual(readCompatibilityRegistry(file), valid);
-    for (const registry of [
-      { ...valid, verifiedOpenCode: "local", verifiedAt: null },
-      { ...valid, verifiedOpenCode: "2.5", verifiedAt: null },
-      { ...valid, verifiedOpenCode: null, verifiedAt: "2026-12-17" },
-      { ...valid, verifiedAt: "2026-02-30" },
-      { ...valid, verifiedPluginApi: "latest" },
-      { ...valid, verifiedPluginApi: "2.0.29", peerRange: "2.0.29" },
-      { ...valid, peerRange: "2.0.29" },
-      {
-        ...valid,
-        verifiedOpenCode: null,
-        verifiedAt: null,
-        peerRange: "2.0.30",
-      },
-    ]) {
-      fs.writeFileSync(file, JSON.stringify(registry));
-      assert.throws(
-        () => readCompatibilityRegistry(file),
-        /compatibility\.json/,
-      );
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("runtime warning stays silent for matching major/minor and warns for unverified runtimes", () => {
-  assert.equal(needsVerification("2.5.9", "2.5.1"), false);
-  assert.equal(needsVerification("2.6.0", "2.5.1"), true);
-  assert.equal(needsVerification("2.5.1", null), true);
-  for (const bad of ["local", "unknown", "v2.5.1", "2.5", ""]) {
-    assert.equal(needsVerification(bad, "2.5.1"), true, bad);
-    assert.ok(openCodeCompatibilityWarning(bad, "2.5.1"), bad);
-  }
-  assert.equal(needsVerification(undefined, "2.5.1"), true);
-
-  assert.equal(openCodeCompatibilityWarning("2.5.1", "2.5.1"), undefined);
-  assert.equal(
-    openCodeCompatibilityWarning("2.5.9", "2.5.1"),
-    undefined,
-    "patch difference",
-  );
-  assert.match(
-    openCodeCompatibilityWarning("2.6.0", "2.5.1") ?? "",
-    /OpenCode 2\.6\.0 is not verified/,
-  );
-  assert.match(
-    openCodeCompatibilityWarning("2.6.0", "2.5.1") ?? "",
-    /A different major or minor version needs verification/,
-  );
-  assert.doesNotMatch(
-    openCodeCompatibilityWarning("2.6.0", "2.5.1") ?? "",
-    /Newer/,
-  );
-  assert.match(
-    openCodeCompatibilityWarning("3.0.0", "2.5.1") ?? "",
-    /OpenCode 3\.0\.0 is not verified/,
-  );
-  assert.match(
-    openCodeCompatibilityWarning("2.5.1", null) ?? "",
-    /no verified OpenCode runtime version/,
-  );
-  assert.match(openCodeCompatibilityWarning("local", "2.5.1") ?? "", /"local"/);
-  assert.match(
-    openCodeCompatibilityWarning("unknown", "2.5.1") ?? "",
-    /"unknown"/,
-  );
-  assert.match(openCodeCompatibilityWarning("unknown", null) ?? "", /unknown/);
 });

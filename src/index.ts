@@ -5,7 +5,14 @@ import {
   openCodeCompatibilityWarning,
   readCompatibilityRegistry,
 } from "./compatibility.ts";
-import { handleEvent, load, state, type Ctx } from "./coordinator.ts";
+import {
+  handleEvent,
+  load,
+  PLUGIN_ID,
+  state,
+  warn,
+  type Ctx,
+} from "./coordinator.ts";
 import {
   CHILD_SYSTEM_NOTE,
   CHILD_TOOLS,
@@ -14,9 +21,6 @@ import {
   withSubagentDelta,
 } from "./prompt.ts";
 import { createTools } from "./tools.ts";
-
-const PLUGIN_ID = "opencode-smart-subagents";
-const warn = (message: string) => console.warn(`[${PLUGIN_ID}] ${message}`);
 
 type SkillEditor = Parameters<Parameters<Ctx["skill"]["transform"]>[0]>[0];
 type SkillInfo = Parameters<SkillEditor["add"]>[0];

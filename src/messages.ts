@@ -1,3 +1,9 @@
+import {
+  CHILD_TASK_MARKER,
+  PARENT_CONVERSATION_END,
+  PARENT_CONVERSATION_START,
+} from "./prompt.ts";
+
 /** The stored-message fields the plugin reads from `session.context`. */
 export type ContextMessage =
   | { type: "user"; text: string }
@@ -11,9 +17,7 @@ export type ContextMessage =
 
 export const MAX_FORK_TURNS = 10;
 
-export type ForkTurns = number;
-
-export function parseForkTurns(value: unknown): ForkTurns {
+export function parseForkTurns(value: unknown): number {
   if (value === undefined) return 0;
   if (
     typeof value !== "number" ||
@@ -99,11 +103,12 @@ export interface ForkTranscript {
 
 /**
  * A transcript of user messages and completed assistant text for a new child. Tool calls, tool results, reasoning,
- * and the parent's unfinished turn are left out, so the child inherits the conversation but no half-done protocol.
+ * and the parent's unfinished turn are left out, so the child inherits the conversation text without an unfinished
+ * protocol exchange.
  */
 export function forkTranscript(
   messages: readonly ContextMessage[],
-  turns: ForkTurns,
+  turns: number,
 ): ForkTranscript | undefined {
   if (turns === 0) return undefined;
   const lines: TranscriptLine[] = [];
@@ -145,5 +150,5 @@ export function buildChildPrompt(input: {
   transcript?: string;
 }) {
   if (!input.transcript) return `${input.prefix}\n${input.task}`;
-  return `${input.prefix}\n\n<parent_conversation>\n${input.transcript}\n</parent_conversation>\n\nTask:\n${input.task}`;
+  return `${input.prefix}\n\n${PARENT_CONVERSATION_START}\n${input.transcript}\n${PARENT_CONVERSATION_END}\n\n${CHILD_TASK_MARKER}\n${input.task}`;
 }

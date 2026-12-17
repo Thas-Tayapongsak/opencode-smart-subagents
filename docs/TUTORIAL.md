@@ -20,7 +20,7 @@ Create a change branch from `main` as described in [Branch and pull request work
 
 ### 3. Make one small change
 
-Pick one small, low-risk change you can verify. For example, clarify one sentence in the `subagent` tool description in [src/prompt.ts](../src/prompt.ts), or add one small assertion to an existing test in [test/plugin.test.ts](../test/plugin.test.ts).
+Pick one small, low-risk change you can verify. For example, clarify one sentence in the `subagent` tool description in [src/prompt.ts](../src/prompt.ts), or add one small assertion to an existing test in [test/subagent.test.ts](../test/subagent.test.ts).
 
 Keep the change focused. Prompt text belongs in [src/prompt.ts](../src/prompt.ts). Tests run under Node's built-in test runner against an in-memory fake of the plugin context; [Validation and tests](REFERENCE.md#validation-and-tests) describes the test layout.
 

@@ -16,7 +16,7 @@ interface VersionParts {
 
 const STABLE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
 function isValidDate(value: string): boolean {
@@ -140,12 +140,18 @@ export function openCodeCompatibilityWarning(
   return `OpenCode ${running} is not verified: compatibility.json verifies OpenCode ${verified}. A different major or minor version needs verification.`;
 }
 
+/** Parses and validates a compatibility registry value, throwing with all validation errors when invalid. */
+export function parseCompatibilityRegistry(
+  value: unknown,
+): CompatibilityRegistry {
+  const errors = validateRegistry(value);
+  if (errors.length > 0) throw new Error(errors.join("\n"));
+  return value as CompatibilityRegistry;
+}
+
 /** Reads and validates the repository's compatibility registry at runtime. */
 export function readCompatibilityRegistry(
   file = fileURLToPath(new URL("../compatibility.json", import.meta.url)),
 ): CompatibilityRegistry {
-  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-  const errors = validateRegistry(value);
-  if (errors.length > 0) throw new Error(errors.join("\n"));
-  return value as CompatibilityRegistry;
+  return parseCompatibilityRegistry(JSON.parse(readFileSync(file, "utf8")));
 }

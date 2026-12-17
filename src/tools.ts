@@ -1,34 +1,29 @@
 import * as path from "node:path";
 import {
-  CAPABILITIES,
-  childRules,
-  isCapability,
-  type Capability,
-} from "./capability.ts";
+  createChildActions,
+  editResource,
+  type Prepared,
+  type ToolInfo,
+} from "./child-actions.ts";
+import { createChildTools } from "./child-tools.ts";
 import {
   children,
-  load,
   recordStatusCheck,
   save,
-  state,
   watch,
   type ChildRecord,
   type Ctx,
 } from "./coordinator.ts";
-import {
-  buildChildPrompt,
-  forkTranscript,
-  latestReport,
-  MAX_FORK_TURNS,
-  parseForkTurns,
-  type ContextMessage,
-} from "./messages.ts";
-import { parseModelRef, type ModelRef } from "./options.ts";
+import { latestReport, type ContextMessage } from "./messages.ts";
 import * as text from "./prompt.ts";
 import {
-  cleanRepoRoot,
+  optionalString,
+  readSpec,
+  spawnFields,
+  stringField,
+} from "./tool-spec.ts";
+import {
   deleteWorktreeBranch,
-  describeWorktree,
   inspectWorktree,
   integrateWorktree,
   patchWorktree,
@@ -37,376 +32,23 @@ import {
   type WorktreeAction,
 } from "./worktree.ts";
 
-type ToolEditor = Parameters<Parameters<Ctx["tool"]["transform"]>[0]>[0];
-type ToolInfo = Parameters<ToolEditor["add"]>[0];
-type ToolContext = Parameters<ToolInfo["execute"]>[1];
-type SessionInfo = Awaited<ReturnType<Ctx["session"]["get"]>>;
-
-const str = (description: string) => ({ type: "string", description }) as const;
-const ISOLATIONS = ["none", "worktree"] as const;
-
-const spawnFields = {
-  agent: str(text.PARAM.agent),
-  description: str(text.PARAM.description),
-  prompt: str(text.PARAM.prompt),
-  model: str(text.PARAM.model),
-  fork_turns: {
-    type: "integer",
-    minimum: 0,
-    maximum: MAX_FORK_TURNS,
-    description: text.PARAM.forkTurns,
-  },
-  isolation: {
-    type: "string",
-    enum: ISOLATIONS,
-    description: text.PARAM.isolation,
-  },
-  capability: {
-    type: "string",
-    enum: CAPABILITIES,
-    description: text.PARAM.capability,
-  },
-} as const;
-
-interface SpawnSpec {
-  agent: string;
-  description: string;
-  prompt: string;
-  model?: string;
-  fork_turns: number;
-  isolation?: (typeof ISOLATIONS)[number];
-  capability?: Capability;
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-const optionalString = (value: unknown) =>
-  typeof value === "string" && value.trim() ? value.trim() : undefined;
-
-function readSpec(value: unknown): SpawnSpec {
-  if (!isRecord(value))
-    throw new Error("Each subagent needs agent, description, and prompt.");
-  const agent = optionalString(value.agent);
-  const description = optionalString(value.description);
-  const prompt = typeof value.prompt === "string" ? value.prompt : undefined;
-  if (!agent || !description || !prompt?.trim())
-    throw new Error("Each subagent needs agent, description, and prompt.");
-  const isolation = optionalString(value.isolation);
-  if (isolation && isolation !== "none" && isolation !== "worktree")
-    throw new Error('isolation must be "none" or "worktree".');
-  const capability = optionalString(value.capability);
-  if (capability && !isCapability(capability))
-    throw new Error(`capability must be one of ${CAPABILITIES.join(", ")}.`);
-  return {
-    agent,
-    description,
-    prompt,
-    model: optionalString(value.model),
-    fork_turns: parseForkTurns(value.fork_turns),
-    isolation: isolation as SpawnSpec["isolation"],
-    capability: capability as Capability | undefined,
-  };
-}
-
-const slug = (value: string) =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "subagent";
-
-/** Converts a target path to the edit permission resource OpenCode expects for `parent`. */
-function editResource(
-  parent: SessionInfo,
-  repoRoot: string,
-  target: string,
-): string {
-  const absolute = path.resolve(target);
-  const relativeToRoot = path.relative(path.resolve(repoRoot), absolute);
-  const insideRoot =
-    relativeToRoot === "" ||
-    (relativeToRoot !== ".." &&
-      !relativeToRoot.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relativeToRoot));
-  if (!insideRoot) return absolute.split(path.sep).join("/");
-  const relative = path.relative(
-    path.resolve(parent.location.directory),
-    absolute,
-  );
-  return (relative || ".").split(path.sep).join("/");
-}
-
 /** Plugin tools registered for one location, sharing the process-wide coordinator. */
 export function createTools(ctx: Ctx) {
-  const sessionCache = new Map<string, Promise<SessionInfo>>();
-  const getSession = (sessionID: string) => {
-    let cached = sessionCache.get(sessionID);
-    if (!cached) {
-      cached = ctx.session.get({ sessionID });
-      cached.catch(() => sessionCache.delete(sessionID));
-      sessionCache.set(sessionID, cached);
-    }
-    return cached;
-  };
-
-  /** True when the session is a child, which may not start or manage subagents. */
-  const isChild = async (sessionID: string) =>
-    state().records.has(sessionID) || !!(await getSession(sessionID)).parentID;
-
-  async function requireParent(sessionID: string) {
-    await load(ctx);
-    const session = await ctx.session.get({ sessionID });
-    if (session.parentID)
-      throw new Error(
-        "Subagents cannot start or manage subagents. Ask your parent with ask_parent instead.",
-      );
-    return session;
-  }
-
-  /** A child of `parentID`. Children started before the plugin loaded are adopted on first use. */
-  async function ownChild(id: string, parentID: string): Promise<ChildRecord> {
-    const known = state().records.get(id);
-    if (known) {
-      if (known.parentID !== parentID)
-        throw new Error(`Session ${id} is not one of your subagents.`);
-      return known;
-    }
-    const session = await ctx.session
-      .get({ sessionID: id })
-      .catch(() => undefined);
-    if (!session || session.parentID !== parentID)
-      throw new Error(`Session ${id} is not one of your subagents.`);
-    const record: ChildRecord = {
-      id,
-      parentID,
-      agent: session.agent ?? "subagent",
-      description: session.title ?? id,
-      status: "completed",
-      createdAt: session.time.created,
-      updatedAt: Date.now(),
-    };
-    await save(ctx, record);
-    return record;
-  }
-
-  async function resolveModel(input: string): Promise<ModelRef> {
-    const ref = parseModelRef(input);
-    if (!ref)
-      throw new Error(
-        `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-      );
-    const models = (await ctx.model.list()).data;
-    const model = models.find(
-      (item) => item.providerID === ref.providerID && item.id === ref.id,
-    );
-    if (!model)
-      throw new Error(`Model "${ref.providerID}/${ref.id}" is not available.`);
-    if (
-      ref.variant !== undefined &&
-      !model.variants.some((variant) => variant.id === ref.variant)
-    ) {
-      const available = model.variants.map((variant) => variant.id).join(", ");
-      throw new Error(
-        `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}".${available ? ` Available: ${available}.` : " Omit the variant."}`,
-      );
-    }
-    return ref;
-  }
-
-  async function resolveAgent(id: string) {
-    const agent = (await ctx.agent.get({ agentID: id }).catch(() => undefined))
-      ?.data;
-    if (!agent) throw new Error(`Unknown agent: ${id}`);
-    if (agent.mode === "primary")
-      throw new Error(`Agent ${id} cannot run as a subagent.`);
-    return agent;
-  }
-
-  async function assertPermission(
-    context: ToolContext,
-    request: {
-      action: "subagent" | "edit";
-      resources: string[];
-      save: string[];
-    },
-  ) {
-    await ctx.permission.assert({
-      ...request,
-      sessionID: context.sessionID,
-      agent: context.agent,
-      source: { type: "tool", messageID: context.messageID, id: context.id },
-    });
-  }
-
-  async function assertAllowed(context: ToolContext, agentID: string) {
-    await assertPermission(context, {
-      action: "subagent",
-      resources: [agentID],
-      save: [agentID],
-    });
-  }
-
-  async function assertEdit(context: ToolContext, resources: string[]) {
-    await assertPermission(context, { action: "edit", resources, save: ["*"] });
-  }
-
-  interface Prepared {
-    spec: SpawnSpec;
-    agent: Awaited<ReturnType<typeof resolveAgent>>;
-    model?: ModelRef;
-    turns: ReturnType<typeof parseForkTurns>;
-  }
-
-  async function prepare(
-    context: ToolContext,
-    spec: SpawnSpec,
-  ): Promise<Prepared> {
-    const agent = await resolveAgent(spec.agent);
-    await assertAllowed(context, agent.id);
-    return {
-      spec,
-      agent,
-      model: spec.model ? await resolveModel(spec.model) : undefined,
-      turns: spec.fork_turns,
-    };
-  }
-
-  /** Asks once for edit permission on the source checkout when any prepared task creates a worktree. */
-  async function assertWorktreeEdit(
-    parent: SessionInfo,
-    prepared: Prepared[],
-    context: ToolContext,
-  ) {
-    if (!prepared.some((item) => item.spec.isolation === "worktree")) return;
-    const repoRoot = await cleanRepoRoot(parent.location.directory);
-    const resources = new Set([editResource(parent, repoRoot, repoRoot)]);
-    await assertEdit(context, [...resources]);
-  }
-
-  /** Creates the child session and records it; the caller sends the first prompt. */
-  async function create(parent: SessionInfo, prepared: Prepared) {
-    const { spec, agent } = prepared;
-    let worktree: ChildRecord["worktree"];
-    if (spec.isolation === "worktree") {
-      const repoRoot = await cleanRepoRoot(parent.location.directory);
-      const created = await ctx.worktree.create({
-        projectID: parent.projectID,
-        name: `subagent-${slug(spec.description)}-${Date.now().toString(36)}`,
-      });
-      worktree = await describeWorktree(
-        repoRoot,
-        created.directory,
-        parent.projectID,
-      );
-    }
-    const transcript =
-      prepared.turns === 0
-        ? undefined
-        : forkTranscript(
-            (await ctx.session.context({
-              sessionID: parent.id,
-            })) as ContextMessage[],
-            prepared.turns,
-          );
-    const fork = {
-      messages: transcript?.messages ?? 0,
-      characters: transcript?.characters ?? 0,
-    };
-    const model = prepared.model ?? agent.model ?? parent.model;
-    // Explicit permissions replace the ones a child would inherit from its parent session, so carry those over first.
-    const child = await ctx.session.create({
-      parentID: parent.id,
-      title: spec.description,
-      agent: agent.id,
-      ...(model ? { model } : {}),
-      permissions: [
-        ...(parent.permissions ?? []),
-        ...childRules(spec.capability),
-      ],
-    });
-    // OpenCode creates a child in its parent's location. The move goes through the child's inbox, so wait for it to
-    // apply and confirm it before the first prompt; otherwise the first run would still work in the parent's checkout.
-    if (worktree) {
-      await ctx.session.move({
-        sessionID: child.id,
-        directory: worktree.path,
-        delivery: "steer",
-      });
-      await ctx.session.wait({ sessionID: child.id });
-      const moved = await ctx.session.get({ sessionID: child.id });
-      if (moved.location.directory !== worktree.path) {
-        await ctx.session
-          .remove({ sessionID: child.id })
-          .catch(() => undefined);
-        await ctx.worktree
-          .remove({
-            projectID: worktree.projectID,
-            directory: worktree.path,
-            force: true,
-          })
-          .catch(() => undefined);
-        throw new Error(
-          `Could not move the subagent into its worktree ${worktree.path}; it is still in ${moved.location.directory}.`,
-        );
-      }
-    }
-    const record: ChildRecord = {
-      id: child.id,
-      parentID: parent.id,
-      agent: agent.id,
-      description: spec.description,
-      status: "running",
-      ...(worktree ? { worktree } : {}),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await save(ctx, record);
-    const prompt = buildChildPrompt({
-      prefix: text.CHILD_PROMPT_PREFIX,
-      task: spec.prompt,
-      transcript: transcript?.text,
-    });
-    return { record, prompt, model, fork };
-  }
-
-  /** Sends a prompt to a child and starts its completion watcher. */
-  async function run(
-    record: ChildRecord,
-    prompt: string,
-    extra: Record<string, unknown> = {},
-  ) {
-    try {
-      await ctx.session.prompt({ sessionID: record.id, text: prompt });
-    } catch (error) {
-      record.status = "failed";
-      await save(ctx, record);
-      throw new Error(
-        `Failed to prompt subagent ${record.id}: ${String(error)}`,
-      );
-    }
-    watch(ctx, record.id);
-    return {
-      content: text.backgroundStarted(
-        record.id,
-        record.agent,
-        record.worktree?.path,
-      ),
-      metadata: { sessionID: record.id, status: "running", ...extra },
-    };
-  }
-
-  /** Steers a running child, answers its question, or starts its next turn; its watcher records the next status. */
-  async function steer(record: ChildRecord, body: string) {
-    record.status = "running";
-    record.question = undefined;
-    await save(ctx, record);
-    await ctx.session.prompt({
-      sessionID: record.id,
-      text: body,
-      delivery: "steer",
-    });
-    watch(ctx, record.id);
-  }
+  const actions = createChildActions(ctx);
+  const {
+    isChild,
+    requireParent,
+    ownChild,
+    resolveAgent,
+    resolveModel,
+    assertAllowed,
+    assertEdit,
+    prepare,
+    assertWorktreeEdit,
+    create,
+    run,
+    steer,
+  } = actions;
 
   const executeSubagent: ToolInfo["execute"] = async (input, context) => {
     const parent = await requireParent(context.sessionID);
@@ -476,7 +118,7 @@ export function createTools(ctx: Ctx) {
     type: "object",
     properties: {
       ...spawnFields,
-      sessionID: str(text.PARAM.sessionID),
+      sessionID: stringField(text.PARAM.sessionID),
     },
     required: ["agent", "description", "prompt"],
   } as const;
@@ -567,8 +209,8 @@ export function createTools(ctx: Ctx) {
     input: {
       type: "object",
       properties: {
-        sessionID: str(text.PARAM.messageTarget),
-        message: str(text.PARAM.subagentMessage),
+        sessionID: stringField(text.PARAM.messageTarget),
+        message: stringField(text.PARAM.subagentMessage),
       },
       required: ["sessionID", "message"],
     },
@@ -706,7 +348,7 @@ export function createTools(ctx: Ctx) {
     input: {
       type: "object",
       properties: {
-        sessionID: str(text.PARAM.applyTarget),
+        sessionID: stringField(text.PARAM.applyTarget),
         action: {
           type: "string",
           enum: WORKTREE_ACTIONS,
@@ -792,133 +434,10 @@ export function createTools(ctx: Ctx) {
     },
   };
 
-  async function requireChild(sessionID: string) {
-    await load(ctx);
-    const record = state().records.get(sessionID);
-    if (!record) throw new Error("Only subagents can use this tool.");
-    return record;
-  }
-
-  const messageParent: ToolInfo = {
-    name: "message_parent",
-    description: text.MESSAGE_PARENT_DESCRIPTION,
-    options: { codemode: false },
-    input: {
-      type: "object",
-      properties: { message: str(text.PARAM.update) },
-      required: ["message"],
-    },
-    async execute(input, context) {
-      const record = await requireChild(context.sessionID);
-      const body = (input as { message?: unknown }).message;
-      if (typeof body !== "string" || !body.trim())
-        throw new Error("message is required.");
-      await ctx.session.synthetic({
-        sessionID: record.parentID,
-        description: record.description,
-        text: text.updateMessage(record, body.trim()),
-        metadata: { source: "subagent-update", childID: record.id },
-        delivery: "steer",
-        resume: false,
-      });
-      return { content: "Sent to your parent. Keep working." };
-    },
-  };
-
-  const askParent: ToolInfo = {
-    name: "ask_parent",
-    description: text.ASK_PARENT_DESCRIPTION,
-    options: { codemode: false },
-    input: {
-      type: "object",
-      properties: { question: str(text.PARAM.question) },
-      required: ["question"],
-    },
-    async execute(input, context) {
-      const record = await requireChild(context.sessionID);
-      const question = (input as { question?: unknown }).question;
-      if (typeof question !== "string" || !question.trim())
-        throw new Error("question is required.");
-      record.status = "waiting";
-      record.question = question.trim();
-      await save(ctx, record);
-      await ctx.session.synthetic({
-        sessionID: record.parentID,
-        description: record.description,
-        text: text.questionMessage(record, record.question),
-        metadata: { source: "subagent-question", childID: record.id },
-        delivery: "steer",
-      });
-      return {
-        content:
-          "Your parent has the question. End your turn now; the answer will arrive as your next message.",
-      };
-    },
-  };
-
-  const listPeers: ToolInfo = {
-    name: "list_peers",
-    description: text.LIST_PEERS_DESCRIPTION,
-    options: { codemode: false },
-    input: { type: "object", properties: {} },
-    async execute(_input, context) {
-      const record = await requireChild(context.sessionID);
-      const peers = children(record.parentID).filter(
-        (peer) => peer.id !== record.id,
-      );
-      if (peers.length === 0) return { content: "You have no peers." };
-      return {
-        content: peers
-          .map(
-            (peer) =>
-              `- ${peer.id} (${peer.agent}) ${peer.status}: ${peer.description}`,
-          )
-          .join("\n"),
-      };
-    },
-  };
-
-  const messagePeer: ToolInfo = {
-    name: "message_peer",
-    description: text.MESSAGE_PEER_DESCRIPTION,
-    options: { codemode: false },
-    input: {
-      type: "object",
-      properties: {
-        sessionID: str(text.PARAM.peer),
-        message: str(text.PARAM.peerMessage),
-      },
-      required: ["sessionID", "message"],
-    },
-    async execute(input, context) {
-      const record = await requireChild(context.sessionID);
-      const { sessionID, message: body } = input as {
-        sessionID?: unknown;
-        message?: unknown;
-      };
-      if (
-        typeof sessionID !== "string" ||
-        typeof body !== "string" ||
-        !body.trim()
-      )
-        throw new Error("sessionID and message are required.");
-      const peer = state().records.get(sessionID);
-      if (!peer || peer.parentID !== record.parentID || peer.id === record.id)
-        throw new Error(`Session ${sessionID} is not one of your peers.`);
-      if (peer.status !== "running") {
-        peer.status = "running";
-        peer.question = undefined;
-        await save(ctx, peer);
-      }
-      await ctx.session.prompt({
-        sessionID: peer.id,
-        text: text.peerMessage(record, body.trim()),
-        delivery: "steer",
-      });
-      watch(ctx, peer.id);
-      return { content: `Sent to ${peer.id}.` };
-    },
-  };
+  const { messageParent, askParent, listPeers, messagePeer } = createChildTools(
+    ctx,
+    actions,
+  );
 
   return {
     tools: [

@@ -1,11 +1,11 @@
 import type { Plugin } from "@opencode/plugin";
 import { latestError, type ContextMessage } from "./messages.ts";
-import type { ResultState } from "./prompt.ts";
 import type { WorktreeInfo } from "./worktree.ts";
 
 export type Ctx = Plugin.Context;
 export type ChildStatus =
   "running" | "waiting" | "completed" | "failed" | "cancelled";
+export type ResultState = "completed" | "error" | "cancelled";
 
 export interface ChildRecord {
   id: string;
@@ -23,6 +23,21 @@ export interface ChildRecord {
 const STORAGE_PREFIX = "child/";
 const WATCH_RETRIES = 3;
 const WATCH_RETRY_DELAY_MS = 1_000;
+const defaultWatchRetryDelay = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+let watchRetryDelay = defaultWatchRetryDelay;
+
+/** Replaces the wait between watcher retries; pass undefined to restore the default delay. */
+export function setWatchRetryDelay(delay?: (ms: number) => Promise<void>) {
+  watchRetryDelay = delay ?? defaultWatchRetryDelay;
+}
+
+const activeWatchers = new Set<Promise<void>>();
+
+/** Waits for active completion watchers to finish, so callers can observe settled work. */
+export async function settleWatchers() {
+  while (activeWatchers.size) await Promise.all([...activeWatchers]);
+}
 
 interface State {
   records: Map<string, ChildRecord>;
@@ -56,8 +71,9 @@ export function state(): State {
   return globalState[KEY]!;
 }
 
-const warn = (message: string) =>
-  console.warn(`[opencode-smart-subagents] ${message}`);
+export const PLUGIN_ID = "opencode-smart-subagents";
+export const warn = (message: string) =>
+  console.warn(`[${PLUGIN_ID}] ${message}`);
 
 export async function save(ctx: Ctx, record: ChildRecord) {
   record.updatedAt = Date.now();
@@ -166,7 +182,7 @@ async function recordOutcome(ctx: Ctx, record: ChildRecord) {
 
 /**
  * Waits for a child to go idle, then records its final status. Outcome reads and saves retry while the watcher
- * stays registered, so a failure cannot fork a second concurrent watcher. One watcher per child: OpenCode's wait
+ * stays registered, so a failure cannot start a second concurrent watcher. One watcher per child: OpenCode's wait
  * follows runs that start while it waits, such as a steer. A child waiting on its question keeps its waiting
  * status, because the question already reached the parent.
  */
@@ -174,7 +190,7 @@ export function watch(ctx: Ctx, id: string) {
   const shared = state();
   if (shared.watching.has(id)) return;
   shared.watching.add(id);
-  void (async () => {
+  const task = (async () => {
     let current: Ctx | undefined = ctx;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -183,9 +199,7 @@ export function watch(ctx: Ctx, id: string) {
       } catch (error) {
         current = liveContext(ctx);
         if (!current || attempt + 1 >= WATCH_RETRIES) throw error;
-        await new Promise((resolve) =>
-          setTimeout(resolve, WATCH_RETRY_DELAY_MS),
-        );
+        await watchRetryDelay(WATCH_RETRY_DELAY_MS);
       }
     }
     const record = shared.records.get(id);
@@ -197,14 +211,16 @@ export function watch(ctx: Ctx, id: string) {
       } catch (error) {
         current = liveContext(current!) ?? current;
         if (attempt + 1 >= WATCH_RETRIES) throw error;
-        await new Promise((resolve) =>
-          setTimeout(resolve, WATCH_RETRY_DELAY_MS),
-        );
+        await watchRetryDelay(WATCH_RETRY_DELAY_MS);
       }
     }
   })()
     .catch((error) => warn(`could not update subagent ${id}: ${String(error)}`))
-    .finally(() => shared.watching.delete(id));
+    .finally(() => {
+      shared.watching.delete(id);
+      activeWatchers.delete(task);
+    });
+  activeWatchers.add(task);
 }
 
 /**

@@ -17,7 +17,7 @@ The toolchain is pinned in [mise.toml](../mise.toml). Bun manages dependencies t
 - [src/](../src): plugin source modules; responsibilities are in [Module responsibilities](#module-responsibilities).
 - [scripts/compatibility.ts](../scripts/compatibility.ts): compatibility registry CLI for `render`, `check`, and `drift`; details are in [Commands](#commands) and [Compatibility contract](#compatibility-contract).
 - [skills/smart-subagents/SKILL.md](../skills/smart-subagents/SKILL.md): bundled delegation playbook.
-- [test/plugin.test.ts](../test/plugin.test.ts) and [test/compatibility.test.ts](../test/compatibility.test.ts): test suites; layout is in [Validation and tests](#validation-and-tests).
+- [test/](../test): feature test suites and shared support fixtures; layout is in [Validation and tests](#validation-and-tests).
 - [package.json](../package.json), [bun.lock](../bun.lock), [mise.toml](../mise.toml), [mise.lock](../mise.lock), and [tsconfig.json](../tsconfig.json): package scripts, dependency and toolchain pins, and TypeScript configuration.
 - [.github/workflows/ci.yml](../.github/workflows/ci.yml): CI workflow; commands and flags are in [CI](#ci).
 - [.github/workflows/opencode-compatibility.yml](../.github/workflows/opencode-compatibility.yml): manually run OpenCode compatibility drift workflow and issue management; details are in [CI](#ci).
@@ -59,16 +59,19 @@ There is no release or npm publish workflow. OpenCode loads the local checkout d
 `mise exec -- bun run validate` runs `format:check`, `check`, and then `test`, stopping at the first failure (see [Commands](#commands)). The test command runs `node --test test/*.test.ts`. To run one test file, use:
 
 ```sh
-mise exec -- node --test test/plugin.test.ts
+mise exec -- node --test test/subagent.test.ts
 ```
 
-[test/plugin.test.ts](../test/plugin.test.ts) drives the plugin against an in-memory fake of the plugin context, including the running OpenCode `app` version: tool registration and the parent and child tool split, `subagent` starts and steering, questions, batches, peers, completion watchers, restart recovery, and the startup compatibility warning. The worktree tests run real git commands in temporary repositories. The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases. [test/compatibility.test.ts](../test/compatibility.test.ts) tests OpenCode and plugin version drift, status block rendering, shared registry validation, package and README consistency checks, CLI behavior, and the runtime warning helper without modifying repository files.
+The plugin behavior suites drive the plugin against an in-memory fake of the plugin context in [test/support/fake-context.ts](../test/support/fake-context.ts), including the running OpenCode `app` version: [test/messages.test.ts](../test/messages.test.ts), [test/coordinator.test.ts](../test/coordinator.test.ts), [test/setup.test.ts](../test/setup.test.ts), [test/subagent.test.ts](../test/subagent.test.ts), [test/subagent-fork.test.ts](../test/subagent-fork.test.ts), [test/subagent-messages.test.ts](../test/subagent-messages.test.ts), [test/batch.test.ts](../test/batch.test.ts), [test/child-tools.test.ts](../test/child-tools.test.ts), [test/worktree.test.ts](../test/worktree.test.ts), [test/apply.test.ts](../test/apply.test.ts), and [test/apply-permissions.test.ts](../test/apply-permissions.test.ts). The worktree tests run real git commands in temporary repositories through [test/support/git.ts](../test/support/git.ts). The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases. [test/compatibility-registry.test.ts](../test/compatibility-registry.test.ts) and [test/compatibility-cli.test.ts](../test/compatibility-cli.test.ts) test OpenCode and plugin version drift, status block rendering, shared registry validation, package and README consistency checks, CLI behavior, and the runtime warning helper without modifying repository files; their CLI fixture helpers live in [test/support/compatibility-cli.ts](../test/support/compatibility-cli.ts). Support files under `test/support/` are not matched by `test/*.test.ts`.
 
 ## Module responsibilities
 
 - [src/index.ts](../src/index.ts): plugin entry point. Registers the tools and bundled skill, emits the startup compatibility warning, adds the session context hook that controls tool visibility, and forwards server events to the coordinator.
 - [src/compatibility.ts](../src/compatibility.ts): stable version parsing, major/minor verification comparison, runtime compatibility warning text, shared registry validation, and runtime reading of [compatibility.json](../compatibility.json).
-- [src/tools.ts](../src/tools.ts): tool definitions for parents and children. `subagent` updates OpenCode's built-in tool of the same name when present, or registers a standalone fallback.
+- [src/tools.ts](../src/tools.ts): parent tool definitions and tool composition. `subagent` updates OpenCode's built-in tool of the same name when present, or registers a standalone fallback.
+- [src/tool-spec.ts](../src/tool-spec.ts): spawn input schema fields and parsing for `subagent` and `subagent_batch`.
+- [src/child-actions.ts](../src/child-actions.ts): shared child lifecycle operations, session and agent resolution, permission checks, prompt steering, and watcher setup.
+- [src/child-tools.ts](../src/child-tools.ts): child-facing tools (`message_parent`, `ask_parent`, `list_peers`, and `message_peer`).
 - [src/coordinator.ts](../src/coordinator.ts): process-wide child state, persistence, completion watchers, child status, and event handling.
 - [src/messages.ts](../src/messages.ts): reads session context messages, gathers reports, errors, and forked transcripts, and builds child prompts.
 - [src/worktree.ts](../src/worktree.ts): git operations for isolated worktree children.

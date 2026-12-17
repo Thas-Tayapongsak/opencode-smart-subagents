@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  isRecord,
   needsVerification,
+  parseCompatibilityRegistry,
   parseStableVersion,
   validateRegistry,
   type CompatibilityRegistry,
@@ -20,9 +22,6 @@ const README_PATH = path.join(ROOT, "README.md");
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 
 type Newline = "\n" | "\r\n";
 
@@ -108,7 +107,7 @@ export function checkRepositoryFiles(files: RepositoryFiles): string[] {
   failures.push(...registryErrors);
   const registry =
     registryErrors.length === 0
-      ? (files.registry as CompatibilityRegistry)
+      ? parseCompatibilityRegistry(files.registry)
       : undefined;
 
   if (registry) {
@@ -214,10 +213,7 @@ function readJson(file: string): unknown {
 }
 
 function loadRegistry(): CompatibilityRegistry {
-  const raw = readJson(REGISTRY_PATH);
-  const errors = validateRegistry(raw);
-  if (errors.length > 0) throw new Error(errors.join("\n"));
-  return raw as CompatibilityRegistry;
+  return parseCompatibilityRegistry(readJson(REGISTRY_PATH));
 }
 
 function runRender(): number {
