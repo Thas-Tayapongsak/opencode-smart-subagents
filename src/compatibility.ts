@@ -27,32 +27,59 @@ function isValidDate(value: string): boolean {
   const day = Number(match[3]);
   if (year < 1 || month < 1 || month > 12 || day < 1) return false;
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  const daysInMonth = [
+    31,
+    leap ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ][month - 1]!;
   return day <= daysInMonth;
 }
 
 /** Returns human-readable registry validation errors; an empty array means the values are valid. */
 export function validateRegistry(value: unknown): string[] {
-  if (!isRecord(value)) return ["compatibility.json must contain a JSON object"];
+  if (!isRecord(value))
+    return ["compatibility.json must contain a JSON object"];
   const errors: string[] = [];
-  const isStable = (field: unknown): field is string => typeof field === "string" && parseStableVersion(field) !== undefined;
+  const isStable = (field: unknown): field is string =>
+    typeof field === "string" && parseStableVersion(field) !== undefined;
   if (value.verifiedOpenCode !== null && !isStable(value.verifiedOpenCode)) {
-    errors.push('compatibility.json "verifiedOpenCode" must be null or a stable version such as "2.5.1"');
+    errors.push(
+      'compatibility.json "verifiedOpenCode" must be null or a stable version such as "2.5.1"',
+    );
   }
   if (!isStable(value.verifiedPluginApi)) {
-    errors.push('compatibility.json "verifiedPluginApi" must be a stable version such as "2.0.29"');
+    errors.push(
+      'compatibility.json "verifiedPluginApi" must be a stable version such as "2.0.29"',
+    );
   }
   if (!isStable(value.peerRange)) {
-    errors.push('compatibility.json "peerRange" must be a stable version such as "2.0.29"');
+    errors.push(
+      'compatibility.json "peerRange" must be a stable version such as "2.0.29"',
+    );
   }
-  if (isStable(value.verifiedPluginApi) && isStable(value.peerRange) && value.peerRange !== value.verifiedPluginApi) {
+  if (
+    isStable(value.verifiedPluginApi) &&
+    isStable(value.peerRange) &&
+    value.peerRange !== value.verifiedPluginApi
+  ) {
     errors.push(
       `compatibility.json "peerRange" is "${value.peerRange}" but "verifiedPluginApi" is "${value.verifiedPluginApi}": they must be the same version`,
     );
   }
   if (value.verifiedOpenCode === null) {
     if (value.verifiedAt !== null) {
-      errors.push('compatibility.json "verifiedAt" must be null when "verifiedOpenCode" is null');
+      errors.push(
+        'compatibility.json "verifiedAt" must be null when "verifiedOpenCode" is null',
+      );
     }
   } else if (isStable(value.verifiedOpenCode)) {
     if (value.verifiedOpenCode !== value.verifiedPluginApi) {
@@ -60,8 +87,13 @@ export function validateRegistry(value: unknown): string[] {
         `compatibility.json "verifiedOpenCode" is "${value.verifiedOpenCode}" but "verifiedPluginApi" is "${String(value.verifiedPluginApi)}": they must be the same version because OpenCode and @opencode/plugin share release version numbers`,
       );
     }
-    if (typeof value.verifiedAt !== "string" || !isValidDate(value.verifiedAt)) {
-      errors.push('compatibility.json "verifiedAt" must be a valid YYYY-MM-DD date when "verifiedOpenCode" is set');
+    if (
+      typeof value.verifiedAt !== "string" ||
+      !isValidDate(value.verifiedAt)
+    ) {
+      errors.push(
+        'compatibility.json "verifiedAt" must be a valid YYYY-MM-DD date when "verifiedOpenCode" is set',
+      );
     }
   }
   return errors;
@@ -79,16 +111,25 @@ export function parseStableVersion(version: string): VersionParts | undefined {
  * missing or not a standalone stable semver version such as "2.5.1" (for example "local" or "unknown"), or its
  * major/minor differs from the verified one.
  */
-export function needsVerification(running: string | null | undefined, verified: string | null): boolean {
+export function needsVerification(
+  running: string | null | undefined,
+  verified: string | null,
+): boolean {
   const verifiedParts = verified ? parseStableVersion(verified) : undefined;
   if (!verifiedParts) return true;
   const runningParts = running ? parseStableVersion(running) : undefined;
   if (!runningParts) return true;
-  return runningParts.major !== verifiedParts.major || runningParts.minor !== verifiedParts.minor;
+  return (
+    runningParts.major !== verifiedParts.major ||
+    runningParts.minor !== verifiedParts.minor
+  );
 }
 
 /** Returns the startup warning for an unverified runtime, or undefined when major and minor match. */
-export function openCodeCompatibilityWarning(running: string | null | undefined, verified: string | null): string | undefined {
+export function openCodeCompatibilityWarning(
+  running: string | null | undefined,
+  verified: string | null,
+): string | undefined {
   if (!needsVerification(running, verified)) return undefined;
   if (!verified) {
     return `OpenCode ${running ?? "unknown"} is not verified: compatibility.json records no verified OpenCode runtime version.`;

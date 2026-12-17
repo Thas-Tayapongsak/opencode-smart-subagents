@@ -10,5 +10,9 @@ export function parseModelRef(value: string): ModelRef | undefined {
   if (extra !== undefined || !ref) return undefined;
   const slash = ref.indexOf("/");
   if (slash <= 0 || slash === ref.length - 1) return undefined;
-  return { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}) };
+  return {
+    providerID: ref.slice(0, slash),
+    id: ref.slice(slash + 1),
+    ...(variant ? { variant } : {}),
+  };
 }

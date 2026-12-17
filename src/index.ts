@@ -1,9 +1,18 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "@opencode/plugin";
-import { openCodeCompatibilityWarning, readCompatibilityRegistry } from "./compatibility.ts";
+import {
+  openCodeCompatibilityWarning,
+  readCompatibilityRegistry,
+} from "./compatibility.ts";
 import { handleEvent, load, state, type Ctx } from "./coordinator.ts";
-import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_SYSTEM_NOTE, PARENT_TOOLS, withSubagentDelta } from "./prompt.ts";
+import {
+  CHILD_SYSTEM_NOTE,
+  CHILD_TOOLS,
+  PARENT_SYSTEM_NOTE,
+  PARENT_TOOLS,
+  withSubagentDelta,
+} from "./prompt.ts";
 import { createTools } from "./tools.ts";
 
 const PLUGIN_ID = "opencode-smart-subagents";
@@ -18,11 +27,19 @@ export function readSkill(relative: string): SkillInfo {
   const source = readFileSync(file, "utf8");
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) throw new Error(`${file} has no frontmatter`);
-  const field = (key: string) => match[1]!.match(new RegExp(`^${key}:\\s*(.+)$`, "m"))?.[1]?.trim();
+  const field = (key: string) =>
+    match[1]!.match(new RegExp(`^${key}:\\s*(.+)$`, "m"))?.[1]?.trim();
   const name = field("name");
   const description = field("description");
-  if (!name || !description) throw new Error(`${file} needs a name and description`);
-  return { id: name, name, description, path: file, content: match[2]!.trim() } as SkillInfo;
+  if (!name || !description)
+    throw new Error(`${file} needs a name and description`);
+  return {
+    id: name,
+    name,
+    description,
+    path: file,
+    content: match[2]!.trim(),
+  } as SkillInfo;
 }
 
 /**
@@ -33,12 +50,21 @@ export function readSkill(relative: string): SkillInfo {
 export default {
   id: PLUGIN_ID,
   async setup(ctx) {
-    if (ctx.options && typeof ctx.options === "object" && "resultDelivery" in ctx.options) {
-      warn("the resultDelivery option is no longer supported and has no effect; OpenCode now delivers subagent completion reports itself");
+    if (
+      ctx.options &&
+      typeof ctx.options === "object" &&
+      "resultDelivery" in ctx.options
+    ) {
+      warn(
+        "the resultDelivery option is no longer supported and has no effect; OpenCode now delivers subagent completion reports itself",
+      );
     }
     const shared = state();
     try {
-      const warning = openCodeCompatibilityWarning(ctx.app?.version, readCompatibilityRegistry().verifiedOpenCode);
+      const warning = openCodeCompatibilityWarning(
+        ctx.app?.version,
+        readCompatibilityRegistry().verifiedOpenCode,
+      );
       if (warning) warn(warning);
     } catch (error) {
       warn(`could not read compatibility.json: ${String(error)}`);
@@ -71,18 +97,24 @@ export default {
       // Children OpenCode starts itself, such as slash-command subagents, report through OpenCode and get no child tools.
       await load(ctx).catch(() => undefined);
       const tracked = shared.records.has(event.sessionID);
-      const child = tracked || (await isChild(event.sessionID).catch(() => false));
+      const child =
+        tracked || (await isChild(event.sessionID).catch(() => false));
       if (child) for (const name of PARENT_TOOLS) delete event.tools[name];
       if (!tracked) for (const name of CHILD_TOOLS) delete event.tools[name];
       if (tracked) event.system.push({ type: "text", text: CHILD_SYSTEM_NOTE });
-      else if (!child && event.tools.subagent) event.system.push({ type: "text", text: PARENT_SYSTEM_NOTE });
+      else if (!child && event.tools.subagent)
+        event.system.push({ type: "text", text: PARENT_SYSTEM_NOTE });
     });
 
     const controller = new AbortController();
     void (async () => {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) handleEvent(ctx, event as Parameters<typeof handleEvent>[1]);
+      for await (const event of ctx.event.subscribe({
+        signal: controller.signal,
+      }))
+        handleEvent(ctx, event as Parameters<typeof handleEvent>[1]);
     })().catch((error) => {
-      if (!controller.signal.aborted) warn(`event stream stopped: ${String(error)}`);
+      if (!controller.signal.aborted)
+        warn(`event stream stopped: ${String(error)}`);
     });
 
     return () => {
