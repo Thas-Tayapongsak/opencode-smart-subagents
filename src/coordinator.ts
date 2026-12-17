@@ -1,7 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
-import { latestError, latestReport, type ContextMessage } from "./messages.ts";
-import type { Delivery } from "./options.ts";
-import { NO_TEXT, reportMessage, type ResultState } from "./prompt.ts";
+import { latestError, type ContextMessage } from "./messages.ts";
+import type { ResultState } from "./prompt.ts";
 import type { WorktreeInfo } from "./worktree.ts";
 
 export type Ctx = Plugin.Context;
@@ -29,13 +28,10 @@ interface State {
   loading?: Promise<void>;
   /** Children whose current run has a completion watcher. */
   watching: Set<string>;
-  /** Children currently delivering a report to their parent. */
-  delivering: Set<string>;
   /** Last child-status snapshot shown per parent, used to flag repeated status checks. */
   statusSnapshots: Map<string, string>;
   /** Live plugin instances, one per location, used when a watcher's own instance has gone away. */
   contexts: Set<Ctx>;
-  delivery: Delivery;
   /** Event IDs already handled, so each instance's event stream doesn't repeat work. */
   seenEvents: Set<string>;
 }
@@ -43,7 +39,7 @@ interface State {
 /**
  * OpenCode runs one plugin instance per location and unloads idle ones, but every instance shares the server process,
  * its event bus, and this plugin's storage. The state lives on `globalThis` so instances agree on which child has a
- * watcher, and in storage so a restart can pick up children that never reported back.
+ * watcher, and in storage so a restart can pick up children that were still running.
  */
 const KEY = Symbol.for("opencode-smart-subagents/state/v1");
 const globalState = globalThis as typeof globalThis & { [KEY]?: State };
@@ -52,10 +48,8 @@ export function state(): State {
   globalState[KEY] ??= {
     records: new Map(),
     watching: new Set(),
-    delivering: new Set(),
     statusSnapshots: new Map(),
     contexts: new Set(),
-    delivery: "steer",
     seenEvents: new Set(),
   };
   return globalState[KEY]!;
@@ -111,51 +105,41 @@ function liveContext(preferred: Ctx): Ctx | undefined {
   return contexts.values().next().value;
 }
 
-/** The final report and outcome of a child's last run, read once it is idle. */
-export async function outcome(ctx: Ctx, record: ChildRecord): Promise<{ state: ResultState; text: string }> {
+/** The outcome of a child's last run, read once it is idle. */
+export async function outcome(ctx: Ctx, record: ChildRecord): Promise<ResultState> {
   const [info, messages] = await Promise.all([
     ctx.session.get({ sessionID: record.id }),
     ctx.session.context({ sessionID: record.id }) as Promise<ContextMessage[]>,
   ]);
-  const report = latestReport(messages);
   // The newest assistant message describes the run that just ended; the session outcome can still describe an
   // earlier run while a shutdown interrupts this one.
   const error = latestError(messages);
   const interrupted = info.outcome === "interrupted" || (error !== undefined && /\baborted\b|interrupted/i.test(error));
-  if (interrupted) return { state: "cancelled", text: report ? `Subagent cancelled. Its last report:\n\n${report}` : "Subagent cancelled" };
-  if (error !== undefined || info.outcome === "failed") return { state: "error", text: error ?? report ?? "Subagent failed" };
-  return { state: "completed", text: report ?? NO_TEXT };
+  if (interrupted) return "cancelled";
+  if (error !== undefined || info.outcome === "failed") return "error";
+  return "completed";
 }
 
 const statusOf = (result: ResultState): ChildStatus => (result === "completed" ? "completed" : result === "error" ? "failed" : "cancelled");
 
-/** Sends the report to the parent, then records it. A failed send leaves the child running, so a restart retries it. */
-async function deliver(ctx: Ctx, record: ChildRecord) {
-  const shared = state();
-  shared.delivering.add(record.id);
+/** Records the final child status. OpenCode reports the settled child session to its parent itself. */
+async function recordOutcome(ctx: Ctx, record: ChildRecord) {
+  const status = statusOf(await outcome(ctx, record));
+  const previous = record.status;
+  record.status = status;
   try {
-    const result = await outcome(ctx, record);
-    const siblings = children(record.parentID).filter((child) => child.id !== record.id && !shared.delivering.has(child.id));
-    const running = siblings.some((child) => child.status === "running");
-    const waiting = siblings.some((child) => child.status === "waiting");
-    await ctx.session.synthetic({
-      sessionID: record.parentID,
-      description: record.description,
-      text: reportMessage(record, result.state, result.text, { running, waiting }),
-      metadata: { source: "subagent", childID: record.id, agent: record.agent, state: result.state },
-      delivery: shared.delivery,
-    });
-    record.status = statusOf(result.state);
     await save(ctx, record);
-  } finally {
-    shared.delivering.delete(record.id);
+  } catch (error) {
+    record.status = previous;
+    throw error;
   }
 }
 
 /**
- * Waits for a child to go idle, then delivers its report to the parent. One watcher per child: OpenCode's wait
- * follows runs that start while it waits, such as a steer. A child waiting on its question reports nothing,
- * because the question already reached the parent.
+ * Waits for a child to go idle, then records its final status. Outcome reads and saves retry while the watcher
+ * stays registered, so a failure cannot fork a second concurrent watcher. One watcher per child: OpenCode's wait
+ * follows runs that start while it waits, such as a steer. A child waiting on its question keeps its waiting
+ * status, because the question already reached the parent.
  */
 export function watch(ctx: Ctx, id: string) {
   const shared = state();
@@ -173,19 +157,26 @@ export function watch(ctx: Ctx, id: string) {
         await new Promise((resolve) => setTimeout(resolve, WATCH_RETRY_DELAY_MS));
       }
     }
-    shared.watching.delete(id);
     const record = shared.records.get(id);
     if (!record || record.status !== "running") return;
-    await deliver(liveContext(current!) ?? current!, record);
-  })().catch((error) => {
-    shared.watching.delete(id);
-    warn(`could not report subagent ${id}: ${String(error)}`);
-  });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await recordOutcome(liveContext(current!) ?? current!, record);
+        break;
+      } catch (error) {
+        current = liveContext(current!) ?? current;
+        if (attempt + 1 >= WATCH_RETRIES) throw error;
+        await new Promise((resolve) => setTimeout(resolve, WATCH_RETRY_DELAY_MS));
+      }
+    }
+  })()
+    .catch((error) => warn(`could not update subagent ${id}: ${String(error)}`))
+    .finally(() => shared.watching.delete(id));
 }
 
 /**
  * A run of a known child that the plugin did not start, such as one started through the server API, gets a
- * watcher too, so its report still reaches the parent.
+ * watcher too, so its status is still recorded.
  */
 export function handleEvent(ctx: Ctx, event: { id?: string; type: string; data?: unknown }) {
   if (event.type !== "session.execution.started") return;

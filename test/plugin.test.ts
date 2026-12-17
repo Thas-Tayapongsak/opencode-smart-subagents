@@ -8,23 +8,21 @@ import { capabilityRules, CHILD_DENIED_TOOLS, childRules, isCapability } from ".
 import { load, outcome, recordStatusCheck, state, watch, type ChildRecord, type Ctx } from "../src/coordinator.ts";
 import plugin, { readSkill } from "../src/index.ts";
 import { buildChildPrompt, forkTranscript, latestError, latestReport, parseForkTurns, type ContextMessage } from "../src/messages.ts";
-import { parseModelRef, readSettings } from "../src/options.ts";
+import { parseModelRef } from "../src/options.ts";
 import {
-  ACTIVE_CHILDREN_REMINDER,
   backgroundStarted,
   BATCH_DESCRIPTION,
+  CHILD_PROMPT_PREFIX,
   CHILD_SYSTEM_NOTE,
   CHILD_TOOLS,
   PARENT_SYSTEM_NOTE,
   PARENT_TOOLS,
-  reportMessage,
   SPAWN_CORE,
   STATUS_UNCHANGED_NOTE,
   SUBAGENT_DELTA,
   SUBAGENT_FALLBACK_DESCRIPTION,
   WAIT_FOR_REPORT,
   WAIT_FOR_REPORTS,
-  WAITING_CHILDREN_REMINDER,
   withSubagentDelta,
 } from "../src/prompt.ts";
 import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree, worktreeChangedFiles } from "../src/worktree.ts";
@@ -48,12 +46,10 @@ function resetState() {
   const shared = state();
   shared.records.clear();
   shared.watching.clear();
-  shared.delivering.clear();
   shared.statusSnapshots.clear();
   shared.contexts.clear();
   shared.seenEvents.clear();
   shared.loading = undefined;
-  shared.delivery = "steer";
 }
 
 interface FakeSession {
@@ -66,11 +62,11 @@ interface FakeSession {
   location: string;
 }
 
-/** An in-memory stand-in for the parts of the plugin context the plugin uses. */
+/** An in-memory stand-in for the parts of the OpenCode 2.5.1 plugin context the plugin uses. */
 function fakeContext() {
   const sessions = new Map<string, FakeSession>();
   const storage = new Map<string, unknown>();
-  const synthetic: { sessionID: string; text: string; metadata?: Record<string, unknown>; resume?: boolean }[] = [];
+  const synthetic: { sessionID: string; description?: string; text: string; metadata?: Record<string, unknown>; resume?: boolean }[] = [];
   const prompts: { sessionID: string; text: string; delivery?: string }[] = [];
   const waiters = new Map<string, Array<() => void>>();
   const busy = new Set<string>();
@@ -81,7 +77,7 @@ function fakeContext() {
   const worktreeCreates: any[] = [];
   let onPermission: (input: any) => void | Promise<void> = () => undefined;
   let created = 0;
-  let failSynthetic = false;
+  let storageSetFailures = 0;
   /** What a child does when prompted; defaults to replying with a report. */
   let onPrompt: (session: FakeSession, text: string) => void | Promise<unknown> = (session) => {
     session.messages.push(assistant(`report from ${session.id}`));
@@ -95,12 +91,18 @@ function fakeContext() {
   };
 
   const ctx = {
-    app: { name: "opencode", version: "0.0.0", channel: "local" },
+    app: { name: "opencode", version: "2.5.1", channel: "local" },
     options: {},
     location: { directory: "/repo" },
     storage: {
       get: async (key: string) => storage.get(key),
-      set: async (key: string, value: unknown) => void storage.set(key, value),
+      set: async (key: string, value: unknown) => {
+        if (storageSetFailures > 0) {
+          storageSetFailures--;
+          throw new Error("storage unavailable");
+        }
+        storage.set(key, value);
+      },
       remove: async (key: string) => void storage.delete(key),
       scan: async ({ prefix }: { prefix: string }) => ({
         entries: [...storage.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
@@ -146,7 +148,6 @@ function fakeContext() {
           waiters.set(sessionID, [...(waiters.get(sessionID) ?? []), resolve]);
         }),
       synthetic: async (input: { sessionID: string; text: string; metadata?: Record<string, unknown>; resume?: boolean }) => {
-        if (failSynthetic) throw new Error("server shutting down");
         synthetic.push(input);
         return {};
       },
@@ -214,8 +215,6 @@ function fakeContext() {
     skills,
     permissionAssertions,
     worktreeCreates,
-    busy,
-    finish,
     addSession(session: Partial<FakeSession> & { id: string }) {
       sessions.set(session.id, { messages: [], location: "/repo", ...session });
     },
@@ -225,8 +224,8 @@ function fakeContext() {
     setPermission(handler: (input: any) => void | Promise<void>) {
       onPermission = handler;
     },
-    setFailSynthetic(value: boolean) {
-      failSynthetic = value;
+    failNextStorageSets(count: number) {
+      storageSetFailures = count;
     },
   };
 }
@@ -240,7 +239,7 @@ const toolContext = (sessionID: string) => ({
   progress: async () => undefined,
 });
 
-async function setupPlugin(fake: ReturnType<typeof fakeContext>, options: Record<string, unknown> = {}) {
+async function setupPlugin(fake: ReturnType<typeof fakeContext>, options: unknown = {}) {
   (fake.ctx as unknown as { options: unknown }).options = options;
   const warnings: string[] = [];
   const originalWarn = console.warn;
@@ -254,17 +253,7 @@ async function setupPlugin(fake: ReturnType<typeof fakeContext>, options: Record
   }
 }
 
-// ---------- options ----------
-
-test("readSettings uses defaults and reports invalid values", () => {
-  const warnings: string[] = [];
-  assert.deepEqual(readSettings(undefined, (message) => warnings.push(message)), { resultDelivery: "steer" });
-  assert.deepEqual(readSettings({ resultDelivery: "queue" }, (message) => warnings.push(message)), { resultDelivery: "queue" });
-  assert.equal(warnings.length, 0);
-  const settings = readSettings({ resultDelivery: "later" }, (message) => warnings.push(message));
-  assert.deepEqual(settings, { resultDelivery: "steer" });
-  assert.equal(warnings.length, 1);
-});
+// ---------- model ref ----------
 
 test("parseModelRef keeps slashes in the model ID and reads the variant", () => {
   assert.deepEqual(parseModelRef("cliproxy/antigravity/gemini-3.8-flash#low"), { providerID: "cliproxy", id: "antigravity/gemini-3.8-flash", variant: "low" });
@@ -422,11 +411,11 @@ test("outcome treats an aborted newest message as cancelled even when the sessio
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_a", outcome: "succeeded", messages: [assistant("half", true, { type: "aborted", message: "Step interrupted" })] });
-  assert.equal((await outcome(fake.ctx, record("ses_a"))).state, "cancelled");
+  assert.equal(await outcome(fake.ctx, record("ses_a")), "cancelled");
   fake.addSession({ id: "ses_b", outcome: "failed", messages: [assistant("", true, { message: "rate limited" })] });
-  assert.deepEqual(await outcome(fake.ctx, record("ses_b")), { state: "error", text: "rate limited" });
+  assert.equal(await outcome(fake.ctx, record("ses_b")), "error");
   fake.addSession({ id: "ses_c", outcome: "succeeded", messages: [assistant("all done")] });
-  assert.deepEqual(await outcome(fake.ctx, record("ses_c")), { state: "completed", text: "all done" });
+  assert.equal(await outcome(fake.ctx, record("ses_c")), "completed");
 });
 
 test("status snapshots are bounded to 1000 parents", () => {
@@ -438,7 +427,7 @@ test("status snapshots are bounded to 1000 parents", () => {
   assert.equal(snapshots.has("ses_parent_1000"), true, "the newest snapshot is kept");
 });
 
-test("a watcher delivers the report and saves the status only after delivery", async () => {
+test("a watcher records the child's final status without sending a synthetic", async () => {
   resetState();
   const fake = fakeContext();
   state().contexts.add(fake.ctx);
@@ -446,30 +435,46 @@ test("a watcher delivers the report and saves the status only after delivery", a
   fake.addSession({ id: "ses_kid", parentID: "ses_parent", outcome: "succeeded", messages: [assistant("result text")] });
   state().records.set("ses_kid", record("ses_kid"));
 
-  fake.setFailSynthetic(true);
   watch(fake.ctx, "ses_kid");
-  await until(() => !state().watching.has("ses_kid"), "failed watcher");
-  assert.equal(state().records.get("ses_kid")!.status, "running", "a failed send keeps the child running");
-
-  fake.setFailSynthetic(false);
-  watch(fake.ctx, "ses_kid");
-  await until(() => fake.synthetic.length === 1, "delivery");
-  const sent = fake.synthetic[0]!;
-  assert.equal(sent.sessionID, "ses_parent");
-  assert.deepEqual(sent.metadata, { source: "subagent", childID: "ses_kid", agent: "general", state: "completed" });
-  assert.match(sent.text, /<subagent sessionID="ses_kid" state="completed" description="task">\nresult text\n<\/subagent>/);
   await until(() => state().records.get("ses_kid")!.status === "completed", "saved status");
   assert.equal((fake.storage.get("child/ses_kid") as ChildRecord).status, "completed");
+  assert.equal(fake.synthetic.length, 0, "OpenCode owns the completion report");
 });
 
-test("a waiting child reports nothing when its turn ends", async () => {
+test("a waiting child's watcher keeps it waiting and sends no synthetic", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_kid", parentID: "ses_parent", messages: [assistant("asked")] });
   state().records.set("ses_kid", record("ses_kid", { status: "waiting", question: "which?" }));
   watch(fake.ctx, "ses_kid");
   await until(() => !state().watching.has("ses_kid"), "watcher");
+  await tick();
+  assert.equal(state().records.get("ses_kid")!.status, "waiting");
   assert.equal(fake.synthetic.length, 0);
+});
+
+test("a watcher retries recording the outcome after a transient storage failure", async () => {
+  resetState();
+  const fake = fakeContext();
+  state().contexts.add(fake.ctx);
+  fake.addSession({ id: "ses_parent" });
+  fake.addSession({ id: "ses_kid", parentID: "ses_parent", outcome: "succeeded", messages: [assistant("result text")] });
+  state().records.set("ses_kid", record("ses_kid"));
+  fake.failNextStorageSets(1);
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  try {
+    watch(fake.ctx, "ses_kid");
+    await tick();
+    assert.equal(state().watching.has("ses_kid"), true, "the watcher stays registered during retry");
+    assert.equal(state().records.get("ses_kid")!.status, "running", "a failed save leaves the status running");
+    await until(() => state().records.get("ses_kid")!.status === "completed", "saved status after retry");
+    assert.equal((fake.storage.get("child/ses_kid") as ChildRecord).status, "completed");
+    assert.equal(warnings.length, 0);
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 test("load resumes watching stored children that were running", async () => {
@@ -481,8 +486,9 @@ test("load resumes watching stored children that were running", async () => {
   fake.storage.set("child/ses_old", record("ses_old"));
   fake.storage.set("child/ses_done", record("ses_done", { status: "completed" }));
   await load(fake.ctx);
-  await until(() => fake.synthetic.length === 1, "recovered delivery");
-  assert.equal(fake.synthetic[0]!.metadata?.state, "cancelled");
+  await until(() => state().records.get("ses_old")?.status === "cancelled", "recovered cancellation");
+  assert.equal((fake.storage.get("child/ses_old") as ChildRecord).status, "cancelled");
+  assert.equal(fake.synthetic.length, 0);
   assert.equal(state().records.size, 2);
 });
 
@@ -493,9 +499,28 @@ test("setup warns once when the running OpenCode version is unverified and still
   const fake = fakeContext();
   const { cleanup, warnings } = await setupPlugin(fake);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /\[opencode-smart-subagents\] OpenCode 0\.0\.0 is not verified/);
+  assert.match(warnings[0]!, /\[opencode-smart-subagents\] OpenCode 2\.5\.1 is not verified/);
   assert.ok(fake.tools.length > 0);
   if (typeof cleanup === "function") await cleanup();
+});
+
+test("setup warns that resultDelivery has no effect and warns about it only when the option is present", async () => {
+  for (const { options, expected } of [
+    { options: {}, expected: false },
+    { options: { other: true }, expected: false },
+    { options: null, expected: false },
+    { options: "resultDelivery", expected: false },
+    { options: { resultDelivery: "queue" }, expected: true },
+  ]) {
+    resetState();
+    const fake = fakeContext();
+    const { cleanup, warnings } = await setupPlugin(fake, options);
+    try {
+      assert.equal(warnings.some((warning) => /resultDelivery/.test(warning)), expected);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  }
 });
 
 test("setup registers the tools and skill, and the context hook splits parent and child tools", async () => {
@@ -572,7 +597,8 @@ test("setup replaces the host subagent schema and execute while preserving its d
     const result = await subagent.execute({ agent: "general", description: "host", prompt: "Work." }, toolContext("ses_parent"));
     assert.deepEqual(result.metadata, { sessionID: "ses_child1", status: "running", fork: { messages: 0, characters: 0 } });
     assert.equal(result.content, backgroundStarted("ses_child1", "general"));
-    await until(() => fake.synthetic.length === 1, "report from overridden host tool");
+    await until(() => state().records.get("ses_child1")?.status === "completed", "status from overridden host tool");
+    assert.equal(fake.synthetic.length, 0);
   } finally {
     if (typeof cleanup === "function") await cleanup();
   }
@@ -591,7 +617,8 @@ test("setup registers the standalone subagent fallback description when no host 
     assert.ok("fork_turns" in subagent.input.properties);
     const result = await subagent.execute({ agent: "general", description: "fallback", prompt: "Do." }, toolContext("ses_parent"));
     assert.deepEqual(result.metadata, { sessionID: "ses_child1", status: "running", fork: { messages: 0, characters: 0 } });
-    await until(() => fake.synthetic.length === 1, "report from fallback tool");
+    await until(() => state().records.get("ses_child1")?.status === "completed", "status from fallback tool");
+    assert.equal(fake.synthetic.length, 0);
   } finally {
     if (typeof cleanup === "function") await cleanup();
   }
@@ -637,150 +664,117 @@ test("subagent_batch composes its description from shared spawn rules without th
   }
 });
 
-test("a completion report reminds the parent only while other children are active", async () => {
+test("a single subagent run is recorded as completed without a plugin completion synthetic", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_parent" });
   const { tool, cleanup } = await setupPlugin(fake);
-  let releaseFirst!: () => void;
+  try {
+    await tool("subagent").execute({ agent: "general", description: "look", prompt: "Find it." }, toolContext("ses_parent"));
+    await until(() => state().records.get("ses_child1")?.status === "completed", "stored completion");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+    assert.equal(state().records.size, 1);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
+    assert.equal(fake.synthetic.length, 0);
+  } finally {
+    if (typeof cleanup === "function") await cleanup();
+  }
+});
+
+test("a batch records every child as completed without plugin completion synthetics", async () => {
+  resetState();
+  const fake = fakeContext();
+  fake.addSession({ id: "ses_parent" });
+  const { tool, cleanup } = await setupPlugin(fake);
+  try {
+    await tool("subagent_batch").execute(
+      {
+        tasks: [
+          { agent: "general", description: "first", prompt: "First." },
+          { agent: "general", description: "second", prompt: "Second." },
+        ],
+      },
+      toolContext("ses_parent"),
+    );
+    await until(
+      () => state().records.get("ses_child1")?.status === "completed" && state().records.get("ses_child2")?.status === "completed",
+      "both children stored as completed",
+    );
+    for (const id of ["ses_child1", "ses_child2"]) {
+      assert.equal(state().records.get(id)?.status, "completed");
+      assert.equal((fake.storage.get(`child/${id}`) as ChildRecord).status, "completed");
+    }
+    assert.equal(state().records.size, 2);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
+    assert.equal(fake.synthetic.length, 0);
+  } finally {
+    if (typeof cleanup === "function") await cleanup();
+  }
+});
+
+test("continuing a child records each run's completed status without a plugin completion synthetic", async () => {
+  resetState();
+  const fake = fakeContext();
+  fake.addSession({ id: "ses_parent" });
   let releaseSecond!: () => void;
-  const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
   const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve));
+  let promptCount = 0;
   fake.setOnPrompt(async (session) => {
-    await (session.id === "ses_child1" ? firstGate : secondGate);
+    if (++promptCount === 2) await secondGate;
     session.messages.push(assistant(`report from ${session.id}`));
     session.outcome = "succeeded";
   });
+  const { tool, cleanup } = await setupPlugin(fake);
   try {
-    const started = await tool("subagent_batch").execute(
-      {
-        tasks: [
-          { agent: "general", description: "first", prompt: "First." },
-          { agent: "general", description: "second", prompt: "Second." },
-        ],
-      },
+    await tool("subagent").execute({ agent: "general", description: "work", prompt: "Start." }, toolContext("ses_parent"));
+    await until(() => state().records.get("ses_child1")?.status === "completed", "first completion stored");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+    const continued = await tool("subagent").execute(
+      { agent: "general", description: "work", prompt: "Next.", sessionID: "ses_child1" },
       toolContext("ses_parent"),
     );
-    assert.ok(started.content.includes(WAIT_FOR_REPORTS));
-
-    releaseFirst();
-    await until(() => fake.synthetic.length === 1, "first report");
-    const first = fake.synthetic[0]!;
-    assert.equal(
-      first.text,
-      reportMessage({ id: "ses_child1", description: "first" }, "completed", "report from ses_child1", { running: true, waiting: false }),
-    );
-    assert.ok(first.text.includes(ACTIVE_CHILDREN_REMINDER));
-
+    assert.deepEqual(continued.metadata, { sessionID: "ses_child1", status: "running" });
+    assert.equal(state().records.get("ses_child1")?.status, "running");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "running");
     releaseSecond();
-    await until(() => fake.synthetic.length === 2, "second report");
-    const second = fake.synthetic[1]!;
-    assert.equal(
-      second.text,
-      reportMessage({ id: "ses_child2", description: "second" }, "completed", "report from ses_child2", { running: false, waiting: false }),
-    );
-    assert.equal(second.text.includes(ACTIVE_CHILDREN_REMINDER), false);
+    await until(() => state().records.get("ses_child1")?.status === "completed", "second completion stored");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+    assert.equal(state().records.size, 1);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
+    assert.equal(fake.synthetic.length, 0);
   } finally {
-    releaseFirst();
     releaseSecond();
     if (typeof cleanup === "function") await cleanup();
   }
 });
 
-test("simultaneous batch completion sends reports with no sibling reminder", async () => {
+test("stopping a running child records cancelled status without a plugin completion synthetic", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_parent" });
   const { tool, cleanup } = await setupPlugin(fake);
-  let entered = 0;
-  let releaseBoth!: () => void;
-  const gate = new Promise<void>((resolve) => (releaseBoth = resolve));
-  fake.setOnPrompt(async (session) => {
-    entered++;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  fake.setOnPrompt(async () => {
     await gate;
-    session.messages.push(assistant(`report from ${session.id}`));
-    session.outcome = "succeeded";
   });
   try {
-    await tool("subagent_batch").execute(
-      {
-        tasks: [
-          { agent: "general", description: "first", prompt: "First." },
-          { agent: "general", description: "second", prompt: "Second." },
-        ],
-      },
-      toolContext("ses_parent"),
-    );
-    await until(() => entered === 2, "both children at the gate");
-    releaseBoth();
-    await until(() => fake.synthetic.length === 2, "both reports");
-    for (const { id, description } of [
-      { id: "ses_child1", description: "first" },
-      { id: "ses_child2", description: "second" },
-    ]) {
-      const report = fake.synthetic.find((message) => message.metadata?.childID === id);
-      assert.ok(report, `report for ${id}`);
-      assert.equal(report.text, reportMessage({ id, description }, "completed", `report from ${id}`, { running: false, waiting: false }));
-      assert.equal(report.text.includes(ACTIVE_CHILDREN_REMINDER), false);
-      assert.equal(report.text.includes(WAITING_CHILDREN_REMINDER), false);
-    }
+    await tool("subagent").execute({ agent: "general", description: "running", prompt: "Running." }, toolContext("ses_parent"));
+    const stopped = await tool("subagent_stop").execute({ sessionIDs: ["ses_child1"] }, toolContext("ses_parent"));
+    assert.match(stopped.content, /ses_child1: stopped\./);
+    assert.equal(fake.sessions.get("ses_child1")?.outcome, "interrupted");
+    await until(() => state().records.get("ses_child1")?.status === "cancelled", "stored cancellation");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "cancelled");
+    assert.equal(state().records.size, 1);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
+    assert.equal(fake.synthetic.length, 0);
   } finally {
-    releaseBoth();
+    release();
     if (typeof cleanup === "function") await cleanup();
   }
 });
 
-test("a running child's report reminds the parent when a sibling is waiting for an answer", async () => {
-  resetState();
-  const fake = fakeContext();
-  fake.addSession({ id: "ses_parent" });
-  const { tool, cleanup } = await setupPlugin(fake);
-  let releaseRunning!: () => void;
-  const runningGate = new Promise<void>((resolve) => (releaseRunning = resolve));
-  fake.setOnPrompt(async (session, text) => {
-    if (text.endsWith("Running.")) {
-      await runningGate;
-      session.messages.push(assistant("running report"));
-      session.outcome = "succeeded";
-      return;
-    }
-    if (text.endsWith("Waiting.")) {
-      await tool("ask_parent").execute({ question: "Need input?" }, toolContext(session.id));
-    }
-  });
-  try {
-    await tool("subagent_batch").execute(
-      {
-        tasks: [
-          { agent: "general", description: "running", prompt: "Running." },
-          { agent: "general", description: "waiting", prompt: "Waiting." },
-        ],
-      },
-      toolContext("ses_parent"),
-    );
-    await until(
-      () => state().records.get("ses_child2")?.status === "waiting" && !fake.busy.has("ses_child2"),
-      "second child waiting and idle",
-    );
-    releaseRunning();
-    await until(
-      () => fake.synthetic.some((message) => message.metadata?.source === "subagent" && message.metadata?.childID === "ses_child1"),
-      "running child report",
-    );
-    const report = fake.synthetic.find((message) => message.metadata?.source === "subagent" && message.metadata?.childID === "ses_child1")!;
-    assert.equal(
-      report.text,
-      reportMessage({ id: "ses_child1", description: "running" }, "completed", "running report", { running: false, waiting: true }),
-    );
-    assert.ok(report.text.includes(WAITING_CHILDREN_REMINDER));
-    assert.equal(report.text.includes(ACTIVE_CHILDREN_REMINDER), false);
-  } finally {
-    releaseRunning();
-    if (typeof cleanup === "function") await cleanup();
-  }
-});
-
-test("a subagent reports to its parent as a message, and a child cannot start subagents", async () => {
+test("a subagent records its stored status, and a child cannot start subagents", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_parent" });
@@ -793,10 +787,10 @@ test("a subagent reports to its parent as a message, and a child cannot start su
   assert.deepEqual(result.metadata, { sessionID: "ses_child1", status: "running", fork: { messages: 0, characters: 0 } });
   assert.equal(result.content, backgroundStarted("ses_child1", "general"));
   assert.ok(result.content.includes(WAIT_FOR_REPORT));
-  assert.equal(fake.prompts[0]!.text, "You are a subagent spawned by another session.\nFind it.");
-  await until(() => fake.synthetic.length === 1, "report");
-  assert.equal(fake.synthetic[0]!.metadata?.childID, "ses_child1");
-  assert.equal(fake.synthetic[0]!.metadata?.state, "completed");
+  assert.equal(fake.prompts[0]!.text, buildChildPrompt({ prefix: CHILD_PROMPT_PREFIX, task: "Find it." }));
+  await until(() => state().records.get("ses_child1")?.status === "completed", "stored completion");
+  assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+  assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
 
   await assert.rejects(
     tool("subagent").execute({ agent: "general", description: "nested", prompt: "x" }, toolContext("ses_child1")),
@@ -829,8 +823,12 @@ test("subagent accepts fork_turns integers from 0 to 10 and reports copied conte
 
     const zero = await tool("subagent").execute({ agent: "general", description: "zero", prompt: "Nothing.", fork_turns: 0 }, toolContext("ses_parent"));
     assert.deepEqual(zero.metadata, { sessionID: "ses_child3", status: "running", fork: { messages: 0, characters: 0 } });
-    assert.equal(fake.prompts[2]!.text, "You are a subagent spawned by another session.\nNothing.");
-    await until(() => fake.synthetic.length === 3, "all fork child reports");
+    assert.equal(fake.prompts[2]!.text, buildChildPrompt({ prefix: CHILD_PROMPT_PREFIX, task: "Nothing." }));
+    await until(
+      () => ["ses_child1", "ses_child2", "ses_child3"].every((id) => state().records.get(id)?.status === "completed"),
+      "all fork children completed",
+    );
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
   } finally {
     if (typeof cleanup === "function") await cleanup();
   }
@@ -896,7 +894,8 @@ test("fork_turns with sessionID allows 0 or omitted and rejects positive values 
     assert.equal(fake.prompts.length, 2);
 
     release();
-    await until(() => fake.synthetic.length === 1 && state().records.get("ses_child1")?.status === "completed", "completed child");
+    await until(() => state().records.get("ses_child1")?.status === "completed", "completed child");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
     for (const fork_turns of [1, 10]) {
       await assert.rejects(
         tool("subagent").execute({ agent: "general", description: "work", prompt: "Again.", sessionID: "ses_child1", fork_turns }, toolContext("ses_parent")),
@@ -914,14 +913,17 @@ test("fork_turns with sessionID allows 0 or omitted and rejects positive values 
     assert.deepEqual(continued.metadata, { sessionID: "ses_child1", status: "running" });
     assert.equal("fork" in continued.metadata, false, "continued children have no fork stats");
     assert.equal(fake.prompts.length, 3);
-    await until(() => fake.synthetic.length === 2, "report after continuing the child");
+    assert.equal(state().records.get("ses_child1")?.status, "running", "continuing starts a new run");
+    await until(() => state().records.get("ses_child1")?.status === "completed", "continued child completed");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
   } finally {
     release();
     if (typeof cleanup === "function") await cleanup();
   }
 });
 
-test("subagent with a running child's sessionID steers it, and the child still sends one report", async () => {
+test("subagent with a running child's sessionID steers it and records one completed status", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_parent" });
@@ -947,14 +949,15 @@ test("subagent with a running child's sessionID steers it, and the child still s
   );
 
   release();
-  await until(() => fake.synthetic.length === 1, "report");
-  await tick();
-  assert.equal(fake.synthetic.length, 1);
-  assert.match(fake.synthetic[0]!.text, /report covering 2 prompts/);
+  await until(() => state().records.get("ses_child1")?.status === "completed", "stored completion");
+  assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+  assert.equal(state().records.size, 1);
+  assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
+  assert.equal(fake.synthetic.length, 0);
   if (typeof cleanup === "function") await cleanup();
 });
 
-test("subagent returns immediately and delivers reports and questions as messages later", async () => {
+test("subagent returns immediately, records its status later, and sends question messages", async () => {
   resetState();
   const fake = fakeContext();
   fake.addSession({ id: "ses_parent" });
@@ -970,18 +973,17 @@ test("subagent returns immediately and delivers reports and questions as message
     const started = await tool("subagent").execute({ agent: "general", description: "quick", prompt: "Answer." }, toolContext("ses_parent"));
     assert.deepEqual(started.metadata, { sessionID: "ses_child1", status: "running", fork: { messages: 0, characters: 0 } });
     assert.match(started.content, /^Started subagent ses_child1 \(general\)\./);
-    assert.equal(fake.synthetic.length, 0, "the call returns before the report arrives");
+    assert.equal(state().records.get("ses_child1")?.status, "running", "the call returns before the run settles");
+    assert.equal(fake.synthetic.length, 0, "the call sends no synthetic");
     release();
-    await until(() => fake.synthetic.length === 1, "report message");
-    const report = fake.synthetic[0]!;
-    assert.equal(report.sessionID, "ses_parent");
-    assert.equal(report.metadata?.childID, "ses_child1");
-    assert.equal(report.metadata?.state, "completed");
-    assert.match(report.text, /<subagent sessionID="ses_child1" state="completed"[^>]*>\nreport ready\n<\/subagent>/);
+    await until(() => state().records.get("ses_child1")?.status === "completed", "stored completion");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "completed");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
 
     fake.setOnPrompt(async (session, text) => {
       if (text.endsWith("Ask first.")) {
         await tool("ask_parent").execute({ question: "Which name?" }, toolContext(session.id));
+        session.outcome = "succeeded";
         return;
       }
       if (text === "kiwi") {
@@ -992,21 +994,27 @@ test("subagent returns immediately and delivers reports and questions as message
     const asked = await tool("subagent").execute({ agent: "general", description: "ask", prompt: "Ask first." }, toolContext("ses_parent"));
     assert.deepEqual(asked.metadata, { sessionID: "ses_child2", status: "running", fork: { messages: 0, characters: 0 } });
     assert.doesNotMatch(asked.content, /Which name\?/, "the call returns before the question arrives");
-    await until(() => fake.synthetic.length === 2, "question message");
-    const question = fake.synthetic[1]!;
+    await until(
+      () => fake.synthetic.some((message) => message.metadata?.source === "subagent-question" && message.metadata?.childID === "ses_child2"),
+      "question message",
+    );
+    const question = fake.synthetic.find((message) => message.metadata?.source === "subagent-question" && message.metadata?.childID === "ses_child2")!;
     assert.equal(question.sessionID, "ses_parent");
     assert.deepEqual(question.metadata, { source: "subagent-question", childID: "ses_child2" });
     assert.match(question.text, /^<subagent_question sessionID="ses_child2" description="ask">\nWhich name\?\n<\/subagent_question>/);
     assert.equal(state().records.get("ses_child2")?.status, "waiting");
     assert.equal(state().records.get("ses_child2")?.question, "Which name?");
+    assert.equal((fake.storage.get("child/ses_child2") as ChildRecord).status, "waiting");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "a waiting child sends no completion synthetic");
 
     const answered = await tool("subagent_message").execute({ sessionID: "ses_child2", message: "kiwi" }, toolContext("ses_parent"));
     assert.match(answered.content, /^Answered subagent ses_child2/);
-    await until(() => fake.synthetic.length === 3, "report after the answer");
-    const resumed = fake.synthetic[2]!;
-    assert.equal(resumed.metadata?.childID, "ses_child2");
-    assert.equal(resumed.metadata?.state, "completed");
-    assert.match(resumed.text, /named kiwi/);
+    assert.equal(state().records.get("ses_child2")?.status, "running");
+    await until(() => state().records.get("ses_child2")?.status === "completed", "stored completion after the answer");
+    assert.equal((fake.storage.get("child/ses_child2") as ChildRecord).status, "completed");
+    assert.equal(state().records.size, 2);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
+    assert.equal(fake.synthetic.length, 1, "only the question synthetic was sent");
   } finally {
     if (typeof cleanup === "function") await cleanup();
   }
@@ -1041,8 +1049,6 @@ test("subagent_stop interrupts running and waiting children", async () => {
   const { tool, cleanup } = await setupPlugin(fake);
   let releaseRunning!: () => void;
   const runningGate = new Promise<void>((resolve) => (releaseRunning = resolve));
-  let releaseWaiting!: () => void;
-  const waitingGate = new Promise<void>((resolve) => (releaseWaiting = resolve));
   fake.setOnPrompt(async (session, text) => {
     if (text.endsWith("Running.")) {
       await runningGate;
@@ -1050,7 +1056,7 @@ test("subagent_stop interrupts running and waiting children", async () => {
     }
     if (text.endsWith("Waiting.")) {
       await tool("ask_parent").execute({ question: "Need input?" }, toolContext(session.id));
-      await waitingGate;
+      session.outcome = "succeeded";
     }
   });
   try {
@@ -1058,10 +1064,9 @@ test("subagent_stop interrupts running and waiting children", async () => {
     const stoppedRunning = await tool("subagent_stop").execute({ sessionIDs: ["ses_child1"] }, toolContext("ses_parent"));
     assert.match(stoppedRunning.content, /ses_child1: stopped\./);
     assert.equal(fake.sessions.get("ses_child1")?.outcome, "interrupted");
-    await until(() => fake.synthetic.some((message) => message.metadata?.childID === "ses_child1"), "stopped running report");
-    const runningReport = fake.synthetic.find((message) => message.metadata?.childID === "ses_child1")!;
-    assert.equal(runningReport.metadata?.state, "cancelled");
     await until(() => state().records.get("ses_child1")?.status === "cancelled", "running child cancelled");
+    assert.equal((fake.storage.get("child/ses_child1") as ChildRecord).status, "cancelled");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "the plugin sends no completion synthetic");
 
     await tool("subagent").execute({ agent: "general", description: "waiting", prompt: "Waiting." }, toolContext("ses_parent"));
     await until(
@@ -1069,19 +1074,20 @@ test("subagent_stop interrupts running and waiting children", async () => {
       "waiting child question",
     );
     assert.equal(state().records.get("ses_child2")?.status, "waiting");
+    assert.equal((fake.storage.get("child/ses_child2") as ChildRecord).status, "waiting");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0, "a waiting child sends no completion synthetic");
     const stoppedWaiting = await tool("subagent_stop").execute({ sessionIDs: ["ses_child2"] }, toolContext("ses_parent"));
     assert.match(stoppedWaiting.content, /ses_child2: stopped\./);
     assert.equal(state().records.get("ses_child2")?.status, "cancelled");
     assert.equal(state().records.get("ses_child2")?.question, undefined);
+    assert.equal((fake.storage.get("child/ses_child2") as ChildRecord).status, "cancelled");
+    assert.equal(state().records.size, 2);
     await tick();
-    assert.equal(
-      fake.synthetic.filter((message) => message.metadata?.childID === "ses_child2").length,
-      1,
-      "a stopped waiting child sends no report",
-    );
+    const child2Completions = fake.synthetic.filter((message) => message.metadata?.source === "subagent" && message.metadata?.childID === "ses_child2");
+    assert.equal(child2Completions.length, 0, "stopping the waiting child sends no completion synthetic");
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent-question" && message.metadata?.childID === "ses_child2").length, 1);
   } finally {
     releaseRunning();
-    releaseWaiting();
     if (typeof cleanup === "function") await cleanup();
   }
 });
@@ -1099,7 +1105,14 @@ test("subagent_batch starts every child or none", async () => {
   const result = await tool("subagent_batch").execute({ tasks: [task("a"), task("b")] }, toolContext("ses_parent"));
   assert.equal(result.metadata.sessionIDs.length, 2);
   assert.ok(result.content.includes(WAIT_FOR_REPORTS));
-  await until(() => fake.synthetic.length === 2, "both reports");
+  await until(
+    () => state().records.get("ses_child1")?.status === "completed" && state().records.get("ses_child2")?.status === "completed",
+    "both children completed",
+  );
+  for (const id of ["ses_child1", "ses_child2"]) assert.equal((fake.storage.get(`child/${id}`) as ChildRecord).status, "completed");
+  assert.equal(state().records.size, 2);
+  assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
+  assert.equal(fake.synthetic.length, 0);
   if (typeof cleanup === "function") await cleanup();
 });
 
@@ -1185,7 +1198,14 @@ test("subagent_batch accepts integer fork_turns and reports per-task stats", asy
     });
     assert.ok(fake.prompts[0]!.text.includes(transcript));
     assert.doesNotMatch(fake.prompts[1]!.text, /parent fact/);
-    await until(() => fake.synthetic.length === 2, "both reports");
+    await until(
+      () => state().records.get("ses_child1")?.status === "completed" && state().records.get("ses_child2")?.status === "completed",
+      "both children completed",
+    );
+    for (const id of ["ses_child1", "ses_child2"]) assert.equal((fake.storage.get(`child/${id}`) as ChildRecord).status, "completed");
+    assert.equal(state().records.size, 2);
+    assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
+    assert.equal(fake.synthetic.length, 0);
 
     const sessions = fake.sessions.size;
     await assert.rejects(
@@ -1209,13 +1229,19 @@ test("peers can list and message each other, and updates do not wake the parent"
   fake.addSession({ id: "ses_parent" });
   const { tool, cleanup } = await setupPlugin(fake);
   await tool("subagent_batch").execute({ tasks: [{ agent: "general", description: "a", prompt: "A" }, { agent: "general", description: "b", prompt: "B" }] }, toolContext("ses_parent"));
-  await until(() => fake.synthetic.length === 2, "first reports");
+  await until(
+    () => state().records.get("ses_child1")?.status === "completed" && state().records.get("ses_child2")?.status === "completed",
+    "first completions",
+  );
+  assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
 
   const peers = await tool("list_peers").execute({}, toolContext("ses_child1"));
   assert.match(peers.content, /ses_child2 \(general\) completed: b/);
   await tool("message_peer").execute({ sessionID: "ses_child2", message: "banana" }, toolContext("ses_child1"));
   assert.match(fake.prompts.at(-1)!.text, /<peer_message sessionID="ses_child1" description="a">\nbanana\n<\/peer_message>/);
-  await until(() => fake.synthetic.length === 3, "report after the peer message");
+  assert.equal(state().records.get("ses_child2")?.status, "running");
+  await until(() => state().records.get("ses_child2")?.status === "completed", "child completed after the peer message");
+  assert.equal(fake.synthetic.filter((message) => message.metadata?.source === "subagent").length, 0);
 
   await tool("message_parent").execute({ message: "halfway" }, toolContext("ses_child1"));
   const update = fake.synthetic.at(-1)!;

@@ -28,7 +28,7 @@ After dispatching children:
 
 1. Continue only work that is independent of every running child.
 2. If none remains, end the turn now with a one-line status. Ending the turn is the waiting mechanism; reports arrive as messages and wake you.
-3. When a report arrives, treat it as that child's result and continue the original task: reconcile it, launch any queued follow-up work, and otherwise keep waiting for the remaining reports. Do not call a status tool to fetch the same result.
+3. When a report arrives, treat it as that child's result and continue the original task: reconcile it, launch any queued follow-up work, and otherwise keep waiting for the remaining reports. Do not call a status tool to fetch the same result. A report from a child with a pending question is not its final result; answer the question with `subagent_message`, or ask the user when the decision needs their authority.
 4. When some children have reported and others are still active, never end a turn with an empty message; to the user that looks like a freeze. Write one short line, such as `3 of 5 workers done; waiting on the rest`, and end the turn.
 5. Do not call `subagent_status` repeatedly or in a loop to wait. Check it only when the user asks, a child has run far longer than its task should take, an interruption left its state unclear, or the answer changes an immediate coordination decision. After a check, act on it or end the turn.
 6. Never use a loop, timer, `sleep`, or background shell to wait.
@@ -67,7 +67,7 @@ Leave `isolation` unset for read-only work and for writers with clearly separate
 
 Parallelize independent reads freely, and concurrent writes only across clearly separate files. You stay responsible for resolving contradictions and validating the combined result.
 
-Children can send you updates (`<subagent_update>`), ask questions (`<subagent_question>`), and message their peers. A child that calls `ask_parent` sends its question as a message, ends its turn, and waits; it reports nothing until you answer. Answer with `subagent_message`; the child resumes and its report arrives later as a message. When the answer needs the user's authority, ask the user instead of inventing one.
+Children can send you updates (`<subagent_update>`), ask questions (`<subagent_question>`), and message their peers. A child that calls `ask_parent` sends its question as a message, ends its turn, and waits. OpenCode can report the idle child after it ends that turn; that report is not the child's final result. Answer with `subagent_message`; the child resumes and its report arrives later as a message. When the answer needs the user's authority, ask the user instead of inventing one.
 
 Inspect a finished worktree child with `subagent_apply` and `action: "inspect"` before integrating it. Prefer `patch` when the source checkout has unrelated changes. Use `cherry-pick` or `merge` only on a clean checkout; both are tried in a temporary worktree first. Use `discard` only when losing that worktree is intended.
 

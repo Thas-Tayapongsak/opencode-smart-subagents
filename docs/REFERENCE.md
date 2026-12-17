@@ -60,18 +60,18 @@ There is no release or npm publish workflow. OpenCode loads the local checkout d
 mise exec -- node --test test/plugin.test.ts
 ```
 
-[test/plugin.test.ts](../test/plugin.test.ts) drives the plugin against an in-memory fake of the plugin context, including the running OpenCode `app` version: tool registration and the parent and child tool split, `subagent` starts and steering, questions, batches, peers, report delivery, restart recovery, and the startup compatibility warning. The worktree tests run real git commands in temporary repositories. The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases. [test/compatibility.test.ts](../test/compatibility.test.ts) tests OpenCode and plugin version drift, status block rendering, shared registry validation, package and README consistency checks, CLI behavior, and the runtime warning helper without modifying repository files.
+[test/plugin.test.ts](../test/plugin.test.ts) drives the plugin against an in-memory fake of the plugin context, including the running OpenCode `app` version: tool registration and the parent and child tool split, `subagent` starts and steering, questions, batches, peers, completion watchers, restart recovery, and the startup compatibility warning. The worktree tests run real git commands in temporary repositories. The fake ends a child's run only after the child's own tool calls finish, as OpenCode does; keep that ordering when adding cases. [test/compatibility.test.ts](../test/compatibility.test.ts) tests OpenCode and plugin version drift, status block rendering, shared registry validation, package and README consistency checks, CLI behavior, and the runtime warning helper without modifying repository files.
 
 ## Module responsibilities
 
 - [src/index.ts](../src/index.ts): plugin entry point. Registers the tools and bundled skill, emits the startup compatibility warning, adds the session context hook that controls tool visibility, and forwards server events to the coordinator.
 - [src/compatibility.ts](../src/compatibility.ts): stable version parsing, major/minor verification comparison, runtime compatibility warning text, shared registry validation, and runtime reading of [compatibility.json](../compatibility.json).
 - [src/tools.ts](../src/tools.ts): tool definitions for parents and children. `subagent` updates OpenCode's built-in tool of the same name when present, or registers a standalone fallback.
-- [src/coordinator.ts](../src/coordinator.ts): process-wide child state, persistence, completion watchers, report delivery, and event handling.
+- [src/coordinator.ts](../src/coordinator.ts): process-wide child state, persistence, completion watchers, child status, and event handling.
 - [src/messages.ts](../src/messages.ts): reads session context messages, gathers reports, errors, and forked transcripts, and builds child prompts.
 - [src/worktree.ts](../src/worktree.ts): git operations for isolated worktree children.
 - [src/capability.ts](../src/capability.ts): capability modes and child management denials as session permission rules.
-- [src/options.ts](../src/options.ts): reads plugin options and parses model references.
+- [src/options.ts](../src/options.ts): parses model references.
 - [src/prompt.ts](../src/prompt.ts): prompt text that shapes model behavior, including tool and parameter descriptions, injected notes, and shared message formats.
 - [skills/smart-subagents/SKILL.md](../skills/smart-subagents/SKILL.md): the delegation playbook bundled with the plugin.
 
@@ -79,12 +79,11 @@ mise exec -- node --test test/plugin.test.ts
 
 - OpenCode runs one plugin instance per project location and can unload idle instances. Instances in one server process share `globalThis`, the event bus, and plugin storage.
 - The coordinator keeps process-wide child state on `globalThis` and persists each child record through plugin storage. Another location or a restarted server can recover the record from storage.
-- Each child has at most one active report watcher, because duplicate watchers send duplicate reports.
-- For every child, the watcher delivers the synthetic report before saving the final status. While a child is delivering, it is marked in shared state so concurrent deliveries exclude it and do not treat it as an active sibling. If delivery fails, the record stays `running` so a later attempt retries.
+- Each child has at most one active completion watcher, because duplicate watchers can overwrite stored status out of order.
+- When a child goes idle, the watcher reads its outcome, updates stored child status, and saves the record. The watcher never sends a completion message; OpenCode reports the settled child to its parent.
 - `ask_parent` saves the question, marks the child `waiting`, and returns immediately. It never waits for or polls the parent, which avoids deadlock and survives instance unloads and server restarts.
 - The session context hook decides tool visibility before each model request. Every child loses parent tools; only children with a record keep child tools and receive the reporting note. Parent sessions with the `subagent` tool receive the parent wait note. Each tool also checks its session, so a stale tool list cannot bypass the split.
 - `subagent_status` records a deterministic child-status snapshot per parent in shared state, bounded to 1,000 entries with the oldest evicted first. Repeating a check with no child state change appends the no-change note; a state change clears it. Each parent's snapshot is independent. An empty child list returns the no-subagents text before recording a snapshot, so repeated empty checks never append the no-change note.
-- A child completion report appends reminders after the closing `</subagent>` tag separated by blank lines: running siblings get the wait-for-report reminder, and waiting siblings get the answer-with-`subagent_message` reminder. A child currently delivering a report is excluded from those sibling checks, so the final report and simultaneous reports carry no false reminder.
 
 ## Compatibility contract
 
@@ -99,7 +98,7 @@ This section covers the compatibility registry, runtime warning, and the result 
 - `subagent` keeps OpenCode's built-in tool name and covers every input field that tool accepts. When the host tool exists, the plugin preserves its description and appends the plugin delta, uses its own input schema covering every host field plus `fork_turns`, `isolation`, and `capability`, drops any host output schema, and replaces `execute`; when it is absent, the plugin registers a standalone fallback description with that same schema.
 - The `subagent` and `subagent_message` tool results carry metadata fields `sessionID` and `status: "running"` on every successful start, steer, answer, or continue. Starting a new child with `subagent` also returns `fork: { messages, characters }`, the copied message count and character count from `fork_turns`; steering or continuing a child omits `fork`. The tool result never carries the report.
 - `subagent_batch` result metadata carries `sessionIDs`, `status: "running"`, and `forks`: one `{ sessionID, messages, characters }` entry per started child.
-- Synthetic result reports carry metadata fields `{ source: "subagent", childID, agent, state }`. The report text uses `<subagent sessionID="..." state="..." description="...">` followed by the report and closing `</subagent>`, where `state` is `completed`, `error`, or `cancelled`; when another child of the same parent is still running or waiting for an answer, the corresponding reminder follows the closing tag. OpenCode 2.5.1's native subagent reports instead use `<background-result kind="subagent" ...>`.
+- OpenCode automatically reports every settled child session that has a `parentID` to its parent using a `<background-result kind="subagent" sessionID="..." state="..." description="...">` message with metadata `{ source: "subagent", childID, agent, state }`, and OpenCode wakes the parent. `state` is `completed`, `error`, or `cancelled`. The plugin watcher updates child status and stored records and never sends a completion message. The tool result metadata contract is unchanged. OpenCode can report an idle child that asked its parent a question and ended its turn; that is host behavior. That report is not the child's final result; the parent answers the pending question with `subagent_message`.
 - Question messages sent to the parent use `<subagent_question sessionID="..." description="...">` followed by the question, closing `</subagent_question>`, and the waiting instruction, with metadata `{ source: "subagent-question", childID }`.
 - Update messages sent by `message_parent` use `<subagent_update sessionID="..." description="...">`, the update, and closing `</subagent_update>`, with metadata `{ source: "subagent-update", childID }`.
 - OpenCode finds the tool by name so it can append the list of available agents to the tool description.
@@ -113,7 +112,7 @@ This section is tied to the `@opencode/plugin` version in [package.json](../pack
 - `package.json`: keep `peerDependencies["@opencode/plugin"]` equal to `compatibility.json.peerRange` at the exact tested version. Keep `devDependencies["@opencode/plugin"]` equal to `compatibility.json.verifiedPluginApi`.
 - `Plugin.Context.app.version`: the plugin reads the running OpenCode version from this field for the startup compatibility warning. Confirm the field still exists and returns the running version.
 - `packages/core/src/tool/plugin/subagent.ts`: the built-in tool's name, input fields, result metadata, and its `context` hook that appends available agents.
-- `packages/core/src/session/subagent-completion.ts`: the native report message format and metadata. OpenCode 2.5.1 uses `<background-result kind="subagent" ...>`; this plugin's synthetic reports keep the older `<subagent ...>` format.
+- `packages/core/src/session/subagent-completion.ts`: the native completion report message format and metadata. OpenCode 2.5.1 reports settled children with `<background-result kind="subagent" ...>`; the plugin sends no completion message.
 - `packages/core/src/plugin/host.ts`: `session.create` ignoring `location` when `parentID` is set, and which session methods the plugin context exposes.
 - `packages/core/src/session.ts`: explicit `permissions` on `session.create` replacing the parent's permissions.
 - `packages/core/src/tool/plugin/opencode.ts` and `packages/core/src/tool/runtime.ts`: the `opencode` namespace tool names and the `<namespace>_<tool>` effective names that child denials match.
@@ -127,7 +126,7 @@ This section is tied to the `@opencode/plugin` version in [package.json](../pack
 
 ## Related docs
 
-- [README.md](../README.md): end-user manual covering Quick start, installation, tools, inputs, options, report delivery, limits, and compatibility.
+- [README.md](../README.md): end-user manual covering Quick start, installation, tools, inputs, report delivery, limits, and compatibility.
 - [AGENTS.md](../AGENTS.md): agent-facing operating rules and guardrails.
 - [docs/TUTORIAL.md](TUTORIAL.md): tutorial for a first change.
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md): design intent, child lifecycle, worktree behavior, and decisions.

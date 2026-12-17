@@ -238,7 +238,7 @@ export function createTools(ctx: Ctx) {
     };
   }
 
-  /** Steers a running child, answers its question, or starts its next turn; its watcher sends the next report. */
+  /** Steers a running child, answers its question, or starts its next turn; its watcher records the next status. */
   async function steer(record: ChildRecord, body: string) {
     record.status = "running";
     record.question = undefined;

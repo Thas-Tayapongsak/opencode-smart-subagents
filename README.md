@@ -128,34 +128,18 @@ Plugin additions:
 
 While the child is running or waiting for an answer, only `inspect` is allowed. Wait for its report, answer it, or stop it before `patch`, `cherry-pick`, `merge`, or `discard`. Every action fails if the child has no isolated worktree.
 
-### Options
-
-Pass options with the object form of the plugin entry:
-
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "/absolute/path/to/opencode-smart-subagents",
-      "options": { "resultDelivery": "queue" }
-    }
-  ]
-}
-```
-
-- `resultDelivery`: `"steer"` (the default) or `"queue"`; see [Report delivery](#report-delivery). An invalid value logs a warning and falls back to `"steer"`.
-
 ### Report delivery
 
 - `subagent` returns at once with one child's session ID and status `running`; `subagent_batch` returns at once with each child's session ID and status `running`. Each child's report arrives later in the parent session as a message with state `completed`, `error`, or `cancelled`.
-- A report arrives as a message and wakes the parent. To wait, end the turn; do not poll, call `subagent_status` repeatedly, or run `sleep` or timer commands. Use `subagent_message` to answer a question, steer a running child, correct scope, or relay new user instructions; do not tell running children to hurry or wrap up on your own. When a report arrives while a sibling is still running, the message reminds the parent to wait for that sibling's report; when a sibling is waiting for an answer, it reminds the parent to answer with `subagent_message`. A child delivering its own report is excluded from those checks, so the last report and reports delivered at the same time carry no false reminder. Status snapshots are bounded to 1,000 entries.
-- With `resultDelivery: "steer"` (the default), a report lands at the parent's next step. With `"queue"`, the report waits until the parent's current run ends. If the parent is idle, the report starts a new turn.
+- A report arrives as a message and wakes the parent. To wait, end the turn; do not poll, call `subagent_status` repeatedly, or run `sleep` or timer commands. Use `subagent_message` to answer a question, steer a running child, correct scope, or relay new user instructions; do not tell running children to hurry or wrap up on your own. Status snapshots are bounded to 1,000 entries.
+- OpenCode automatically reports every settled child session to its parent with a `<background-result kind="subagent" ...>` message and wakes the parent. The plugin updates stored child status and records without sending its own completion message. OpenCode can report an idle child that asked its parent a question and ended its turn; that report is not the child's final result, and the parent answers the pending question with `subagent_message`.
+- The plugin no longer reads the `resultDelivery` option, because OpenCode owns completion report delivery. Setup logs a warning when the option is present in the plugin configuration.
 - A child that calls `ask_parent` sends its question to the parent as a `<subagent_question>` message, ends its turn, and waits. A pending question survives a server restart. Answer with `subagent_message`; the child resumes and its report arrives later as a message. `subagent_stop` cancels running or waiting children. `message_parent` updates arrive at the parent's next step and do not wake an idle parent.
 
 ### Limits
 
 - Children started by these tools cannot use OpenCode's tools to move or rename sessions or to create or remove worktrees.
-- After a server restart, children that were running report back once a client or session touches their project again. A report already in the parent's inbox appears when the parent session next runs.
+- After a server restart, children that were running get their final status recorded once a client or session touches their project again. A report already in the parent's inbox appears when the parent session next runs.
 
 ### Compatibility
 

@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import type { Plugin } from "@opencode/plugin";
 import { openCodeCompatibilityWarning, readCompatibilityRegistry } from "./compatibility.ts";
 import { handleEvent, load, state, type Ctx } from "./coordinator.ts";
-import { readSettings } from "./options.ts";
 import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_SYSTEM_NOTE, PARENT_TOOLS, withSubagentDelta } from "./prompt.ts";
 import { createTools } from "./tools.ts";
 
@@ -34,9 +33,10 @@ export function readSkill(relative: string): SkillInfo {
 export default {
   id: PLUGIN_ID,
   async setup(ctx) {
+    if (ctx.options && typeof ctx.options === "object" && "resultDelivery" in ctx.options) {
+      warn("the resultDelivery option is no longer supported and has no effect; OpenCode now delivers subagent completion reports itself");
+    }
     const shared = state();
-    const settings = readSettings(ctx.options, warn);
-    shared.delivery = settings.resultDelivery;
     try {
       const warning = openCodeCompatibilityWarning(ctx.app?.version, readCompatibilityRegistry().verifiedOpenCode);
       if (warning) warn(warning);

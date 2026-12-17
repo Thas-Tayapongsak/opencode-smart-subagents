@@ -4,7 +4,7 @@ This is the contributor hub for workflow, setup, validation, live tests, upgrade
 
 ## Start here
 
-1. [README.md](../README.md) explains what the plugin does, how users install and use it, the tool and option reference, limits, and verified versions.
+1. [README.md](../README.md) explains what the plugin does, how users install and use it, the tool and input reference, limits, and verified versions.
 2. [AGENTS.md](../AGENTS.md) lists agent-facing rules and guardrails, including the document map, validation gate, approval constraints, and commit format.
 3. [docs/TUTORIAL.md](TUTORIAL.md) is the tutorial for a first change.
 4. [docs/REFERENCE.md](REFERENCE.md) holds contributor lookup facts: the repository map, commands, CI, validation and tests, module responsibilities, runtime invariants, the compatibility contract, and the OpenCode upgrade checklist.
@@ -82,14 +82,14 @@ The server prints its password on start; the API uses HTTP basic auth with the u
 
 Use a scratch git repository with one commit as the session location, and run these scenarios:
 
-1. A child started with `subagent`: the call returns at once with its session ID and status `running`; its report arrives in the parent as a `subagent` synthetic message and starts a parent turn.
-2. A child that calls `ask_parent`: the question arrives as a `<subagent_question>` message, no report is sent when the child pauses, `subagent_message` answers it, the child resumes, and its report arrives later as a message.
-3. A child started with `capability: "read-only"` lists the four child tools plus read-only OpenCode tools such as `read` and `grep`, with no edit or shell tools, and cannot edit. A child waiting after `ask_parent` is cancelled by `subagent_stop` without sending a report.
+1. A child started with `subagent`: the call returns at once with its session ID and status `running`; its report arrives in the parent as a `<background-result>` message and starts a parent turn.
+2. A child that calls `ask_parent`: the question arrives as a `<subagent_question>` message, `subagent_message` answers it, the child resumes, and its report arrives later as a message. OpenCode can report the idle child after it asks the question and ends its turn; that report is not its final result, and `subagent_message` answers the question.
+3. A child started with `capability: "read-only"` lists the four child tools plus read-only OpenCode tools such as `read` and `grep`, with no edit or shell tools, and cannot edit. A child waiting after `ask_parent` is cancelled by `subagent_stop`, and stopping it adds no new completion report.
 4. `subagent_batch` with three children started at once, where one messages another with `message_peer`, sends `message_parent`, and a third is stopped with `subagent_stop`: the peer message wakes its target, the update arrives, and the stopped child reports `cancelled`.
 5. `fork_turns: 10` after the parent was told a fact: the child repeats it.
 6. `isolation: "worktree"`: the child's `pwd` is the worktree; `subagent_apply` with `inspect`, `merge`, and `discard` reports the change, merges it into the scratch repository, and removes the worktree and its branch. If your permission rules require approval, approve the edit permission prompts in the parent session.
-7. A prompt sent straight to a child session through the server API: its report still reaches the parent.
-8. Restart the test server while a child started with `subagent` runs `sleep 60`: after the restart, touch the location (`GET /api/plugin?location[directory]=<repo>`), and the parent's inbox has a `cancelled` report.
+7. A prompt sent straight to a child session through the server API: its report reaches the parent and its status is recorded.
+8. Restart the test server while a child started with `subagent` runs `sleep 60`: after the restart, touch the location (`GET /api/plugin?location[directory]=<repo>`), and `subagent_status` in the parent lists the child as `cancelled`.
 
 Afterward, stop the test server, delete the test root, and remove any worktrees created in the scratch repository.
 
@@ -119,7 +119,7 @@ Each rule has one owning file; other documents link to the owner instead of copy
 
 | Document | Scope | Update when |
 | --- | --- | --- |
-| [README.md](../README.md) | End-user manual: what the plugin does, Quick start, task guides, tool and input reference, report delivery, options, limits, generated OpenCode compatibility status block and verified compatibility notes, project history and credit, and license. | Installation, update, removal, or worktree steps, tools, inputs, options, report delivery, limits, verified versions, compatibility status block, compatibility notes, credit, or license change. |
+| [README.md](../README.md) | End-user manual: what the plugin does, Quick start, task guides, tool and input reference, report delivery, limits, generated OpenCode compatibility status block and verified compatibility notes, project history and credit, and license. | Installation, update, removal, or worktree steps, tools, inputs, report delivery, limits, verified versions, compatibility status block, compatibility notes, credit, or license change. |
 | [AGENTS.md](../AGENTS.md) | Agent-facing operating rules and guardrails: document map, content and design placement rules, validation gate, approval constraints, and commit format. | Agent rules, document map, content or design guardrails, validation gate, approval constraints, or commit format change. |
 | [docs/TUTORIAL.md](TUTORIAL.md) | Tutorial for a first change. | First-change steps or tutorial walkthrough change. |
 | [docs/REFERENCE.md](REFERENCE.md) | Contributor lookup facts: repository map, commands and toolchain pins, CI workflows and flags, validation and test layout, module responsibilities, runtime invariants, compatibility contract, and the OpenCode upgrade checklist. | Commands, scripts, or toolchain pins change; CI workflows or flags change; distribution behavior changes; test layout changes; module responsibilities, runtime invariants, compatibility contract, or upgrade checklist change; or repository paths change. |
@@ -130,7 +130,7 @@ Adding, renaming, or splitting a tracked document updates this table, [Start her
 
 ## Related docs
 
-- [README.md](../README.md): end-user manual covering Quick start, installation, tools, inputs, options, report delivery, limits, and compatibility.
+- [README.md](../README.md): end-user manual covering Quick start, installation, tools, inputs, report delivery, limits, and compatibility.
 - [AGENTS.md](../AGENTS.md): agent-facing operating rules and guardrails.
 - [docs/TUTORIAL.md](TUTORIAL.md): tutorial for a first change.
 - [docs/REFERENCE.md](REFERENCE.md): repository map, commands, CI, validation, module responsibilities, runtime invariants, compatibility contract, and upgrade checklist.
