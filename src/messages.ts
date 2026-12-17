@@ -4,14 +4,16 @@ export type ContextMessage =
   | { type: "assistant"; time: { completed?: number }; content: ReadonlyArray<{ type: string; text?: string }>; error?: unknown }
   | { type: string };
 
-export type ForkTurns = "none" | "all" | number;
+export const MAX_FORK_TURNS = 10;
+
+export type ForkTurns = number;
 
 export function parseForkTurns(value: unknown): ForkTurns {
-  if (value === undefined || value === null || value === "" || value === "none") return "none";
-  if (value === "all") return "all";
-  const count = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
-  if (!Number.isInteger(count) || count <= 0) throw new Error('fork_turns must be "none", "all", or a positive number of turns.');
-  return count;
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_FORK_TURNS) {
+    throw new Error(`fork_turns must be an integer from 0 to ${MAX_FORK_TURNS}.`);
+  }
+  return value;
 }
 
 const isUser = (message: ContextMessage): message is Extract<ContextMessage, { type: "user" }> =>
@@ -53,33 +55,48 @@ export function latestError(messages: readonly ContextMessage[]): string | undef
   return undefined;
 }
 
+type TranscriptLine = { role: "user" | "assistant"; text: string };
+
+const renderLine = (line: TranscriptLine) => `<${line.role}>\n${line.text}\n</${line.role}>`;
+
+export interface ForkTranscript {
+  text: string;
+  messages: number;
+  characters: number;
+}
+
 /**
  * A transcript of user messages and completed assistant text for a new child. Tool calls, tool results, reasoning,
  * and the parent's unfinished turn are left out, so the child inherits the conversation but no half-done protocol.
  */
-export function forkTranscript(messages: readonly ContextMessage[], turns: ForkTurns): string | undefined {
-  if (turns === "none") return undefined;
-  const lines: { role: "user" | "assistant"; text: string }[] = [];
+export function forkTranscript(messages: readonly ContextMessage[], turns: ForkTurns): ForkTranscript | undefined {
+  if (turns === 0) return undefined;
+  const lines: TranscriptLine[] = [];
+  let pending = false;
   for (const message of messages) {
-    if (isUser(message) && message.text.trim()) lines.push({ role: "user", text: message.text.trim() });
-    else if (isAssistant(message) && message.time.completed !== undefined) {
+    if (isUser(message)) {
+      if (message.text.trim()) {
+        lines.push({ role: "user", text: message.text.trim() });
+        pending = true;
+      }
+    } else if (isAssistant(message) && message.time.completed !== undefined) {
+      pending = false;
       const text = assistantText(message).trim();
       if (text) lines.push({ role: "assistant", text });
     }
   }
-  let start = 0;
-  if (turns !== "all") {
-    let seen = 0;
-    start = lines.length;
-    for (let index = lines.length - 1; index >= 0; index--) {
-      if (lines[index]!.role !== "user") continue;
-      start = index;
-      if (++seen >= turns) break;
-    }
+  // A trailing user message is the pending request, so keep it without consuming the turn budget.
+  let seen = 0;
+  let start = pending ? lines.length - 1 : lines.length;
+  for (let index = pending ? lines.length - 2 : lines.length - 1; index >= 0; index--) {
+    if (lines[index]!.role !== "user") continue;
+    start = index;
+    if (++seen >= turns) break;
   }
   const kept = lines.slice(start);
   if (kept.length === 0) return undefined;
-  return kept.map((line) => `<${line.role}>\n${line.text}\n</${line.role}>`).join("\n");
+  const text = kept.map(renderLine).join("\n");
+  return { text, messages: kept.length, characters: text.length };
 }
 
 /** The first prompt of a new child: the spawn notice, any copied conversation, then the task. */

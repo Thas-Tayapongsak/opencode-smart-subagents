@@ -8,7 +8,7 @@ Two-way subagents for [OpenCode 2](https://opencode.ai). A child can send its pa
 No OpenCode runtime version is verified yet. `@opencode/plugin` 2.0.29 is verified. All OpenCode releases are unverified. See [Compatibility](#compatibility).
 <!-- compatibility:end -->
 
-The plugin replaces OpenCode's built-in `subagent` tool. It keeps the tool's name and inputs and adds `fork_turns`, `isolation`, `capability`, and `background`, with foreground as the default.
+The plugin replaces OpenCode's built-in `subagent` tool. When that tool exists, the plugin preserves its description and appends its own delta, uses its own input schema covering every host field plus `fork_turns`, `isolation`, and `capability`, drops any host output schema, and replaces `execute`. When the host tool is absent, the plugin registers a standalone fallback description with that same schema. Like the built-in tool, `subagent` runs every child in the background and returns at once.
 
 ## Quick start
 
@@ -45,7 +45,7 @@ Ask for a subagent explicitly. The bundled skill tells the model to delegate onl
 
 With this repository checkout open in OpenCode, ask:
 
-> Use the `general` subagent with `background: true` to list the TypeScript files under `src` and summarize what each module does.
+> Use the `general` subagent to list the TypeScript files under `src` and summarize what each module does.
 
 The call returns at once. The child's report arrives later in the parent session as a message. On success the message shows state `completed` and contains the summary. In another project, replace `src` with a folder that exists there.
 
@@ -77,10 +77,10 @@ The main session gets these tools:
 
 | Tool | What it does |
 | --- | --- |
-| `subagent` | Starts a child, or continues one by `sessionID`. Foreground (the default) waits for a child that is not running; `background: true` returns at once. Continuing a running child steers it and returns. |
-| `subagent_batch` | Starts several background children; each report arrives as its own message. |
-| `subagent_message` | Steers a running child, answers its question, or gives an idle child its next task. |
-| `subagent_status` | Lists children, their status and pending questions, and the latest output of the ones you name. Never waits. |
+| `subagent` | Starts a child, or continues one by `sessionID`, and returns at once with its session ID and status `running`. Its report arrives later as a message. Continuing a running child steers it and returns. |
+| `subagent_batch` | Starts several children at once and returns at once with each child's session ID and status `running`; each report arrives as its own message. |
+| `subagent_message` | Answers a child's question, steers a running child, corrects its scope, relays new user instructions, or gives an idle child its next task. Do not use it to tell a running child to hurry or wrap up on your own. |
+| `subagent_status` | Shows a snapshot of children, their status and pending questions, and the latest output of the ones you name. Never waits. Use it when the user asks, a child seems stuck, or a coordination decision needs a snapshot; do not call it repeatedly to wait. |
 | `subagent_stop` | Stops running or waiting children and keeps their sessions. |
 | `subagent_apply` | Inspects, patches, cherry-picks, merges, or discards a worktree child's changes. |
 
@@ -111,12 +111,11 @@ Inherited OpenCode fields:
 
 Plugin additions:
 
-- `fork_turns`: copies the parent conversation into a new child. Accepts `"all"`, `"none"` (the default), or a positive number of recent user turns as a string, such as `"3"`. Only user messages and finished assistant text are copied, never tool calls or reasoning.
-- `isolation`: `"none"` (the default) or `"worktree"`. `"worktree"` creates a worktree through OpenCode using your `worktree.directory` setting and runs the child inside it on its own branch. The source checkout must be clean, because the worktree starts from `HEAD`.
-- `capability`: `"read-only"` denies edits and shell, `"execute"` denies edits, `"read-write"` denies shell, and `"all"` keeps the agent's permissions. Without it, the child keeps the agent's own permissions. This covers OpenCode's edit, write, patch, and shell tools; tools from MCP servers and other plugins keep the agent's permissions.
-- `background` (`subagent` only, default `false`): for a child that is not running, `true` returns at once and the report arrives later as a message; `false` waits and returns the report. A running child is steered and returns regardless of `background`.
+- `fork_turns`: copies the parent conversation into a new child. Accepts an integer from 0 to 10. Omitted or `0` copies nothing; a positive `N` copies the last `N` complete parent exchanges, with no truncation. A trailing user message attaches to the previous exchange and does not count as one of the `N`. Only user messages and finished assistant text are copied, never tool calls or reasoning. `fork_turns` applies only when starting a new child; passing a non-zero value with `sessionID` fails.
+- `isolation`: `"none"` (the default) or `"worktree"`. `"worktree"` creates a worktree through OpenCode using your `worktree.directory` setting and runs the child inside it on its own branch. The source checkout must be clean, because the worktree starts from `HEAD`. Applies only when starting a new child; with `sessionID`, omit it or pass `"none"`.
+- `capability`: `"read-only"` denies edits and shell, `"execute"` denies edits, `"read-write"` denies shell, and `"all"` keeps the agent's permissions. Without it, the child keeps the agent's own permissions. This covers OpenCode's edit, write, patch, and shell tools; tools from MCP servers and other plugins keep the agent's permissions. Applies only when starting a new child; with `sessionID`, omit it or pass `"all"`.
 
-`subagent_batch` takes one required input, `tasks`: a non-empty array of new-child spawn inputs. Each item requires `agent`, `description`, and `prompt`, and accepts `model`, `fork_turns`, `isolation`, and `capability`. It accepts no `sessionID` or `background`. All children run in the background; if one fails to start, the call interrupts any it already started and returns an error.
+`subagent_batch` takes one required input, `tasks`: a non-empty array of new-child spawn inputs. Each item requires `agent`, `description`, and `prompt`, and accepts `model`, `fork_turns`, `isolation`, and `capability`. It accepts no `sessionID`. All children run in the background; if one fails to start, the call interrupts any it already started and returns an error.
 
 ### subagent_apply
 
@@ -127,7 +126,7 @@ Plugin additions:
 - `cherry-pick` and `merge`: require a clean source checkout. They commit uncommitted work in the worktree, try the operation in a temporary worktree first, and touch the source checkout only if the trial succeeds.
 - `discard`: removes the worktree and deletes its branch.
 
-While the child is running, only `inspect` is allowed. Wait for its report or stop it before `patch`, `cherry-pick`, `merge`, or `discard`. Every action fails if the child has no isolated worktree.
+While the child is running or waiting for an answer, only `inspect` is allowed. Wait for its report, answer it, or stop it before `patch`, `cherry-pick`, `merge`, or `discard`. Every action fails if the child has no isolated worktree.
 
 ### Options
 
@@ -148,15 +147,14 @@ Pass options with the object form of the plugin entry:
 
 ### Report delivery
 
-- A foreground `subagent` call for a child that is not running waits and returns the report as the tool result. If the child asks a question with `ask_parent`, the call returns the question once the child ends its turn, and the child waits as a background child. Answer with `subagent_message`; its report arrives later as a message.
-- A background child's report arrives in the parent session as a message with state `completed`, `error`, or `cancelled`. `subagent_batch` starts all of its children in the background, and each report arrives as its own message.
+- `subagent` returns at once with one child's session ID and status `running`; `subagent_batch` returns at once with each child's session ID and status `running`. Each child's report arrives later in the parent session as a message with state `completed`, `error`, or `cancelled`.
+- A report arrives as a message and wakes the parent. To wait, end the turn; do not poll, call `subagent_status` repeatedly, or run `sleep` or timer commands. Use `subagent_message` to answer a question, steer a running child, correct scope, or relay new user instructions; do not tell running children to hurry or wrap up on your own. When a report arrives while a sibling is still running, the message reminds the parent to wait for that sibling's report; when a sibling is waiting for an answer, it reminds the parent to answer with `subagent_message`. A child delivering its own report is excluded from those checks, so the last report and reports delivered at the same time carry no false reminder. Status snapshots are bounded to 1,000 entries.
 - With `resultDelivery: "steer"` (the default), a report lands at the parent's next step. With `"queue"`, the report waits until the parent's current run ends. If the parent is idle, the report starts a new turn.
-- A child that calls `ask_parent` is told to end its turn and wait for the parent's answer. A pending question survives a server restart. `subagent_message` starts its next run; its report arrives as a message. `message_parent` updates arrive at the parent's next step and do not wake an idle parent.
+- A child that calls `ask_parent` sends its question to the parent as a `<subagent_question>` message, ends its turn, and waits. A pending question survives a server restart. Answer with `subagent_message`; the child resumes and its report arrives later as a message. `subagent_stop` cancels running or waiting children. `message_parent` updates arrive at the parent's next step and do not wake an idle parent.
 
 ### Limits
 
 - Children started by these tools cannot use OpenCode's tools to move or rename sessions or to create or remove worktrees.
-- A foreground `subagent` call cannot be moved to the background after it starts. Pass `background: true` when starting it.
 - After a server restart, children that were running report back once a client or session touches their project again. A report already in the parent's inbox appears when the parent session next runs.
 
 ### Compatibility

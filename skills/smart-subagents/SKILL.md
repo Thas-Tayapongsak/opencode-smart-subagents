@@ -13,26 +13,26 @@ Delegate only when the user explicitly asks for it. Task size or convenience is 
 
 ## Choose the operation
 
-- `subagent` starts one child. Foreground, the default, waits and returns the child's report; use it for a short task whose answer you need before going on. `background: true` returns at once; use it for work that can run while you do something else.
-- `subagent_batch` starts several independent background children. If one fails to start, already-started children are interrupted and the call returns an error.
-- `subagent_message` steers a running child, answers a child's question, or gives an idle child its next task. Use it instead of starting a duplicate.
-- To continue a finished child in the foreground, or with a different agent or model, call `subagent` with its `sessionID`. The child keeps its full session history.
-- `subagent_status` lists your children, their status, and pending questions, and shows the latest output of children you name. It never waits.
+- `subagent` starts one child and returns at once with its session ID and status `running`. Its report arrives later as a message; use it for work that can run while you do something else.
+- `subagent_batch` starts several independent children at once; each report arrives as its own message. If one fails to start, already-started children are interrupted and the call returns an error.
+- `subagent_message`: answers a child's question, steers a running child, corrects its scope, relays new user instructions, or gives an idle child its next task. Use it instead of starting a duplicate. Do not tell a running child to hurry or wrap up on your own because other children finished or time passed; do that only when the user asks.
+- To continue a finished child, or with a different agent or model, call `subagent` with its `sessionID`. The call returns at once and the report arrives as a message. The child keeps its full session history.
+- `subagent_status`: shows a snapshot of your children, their status, and pending questions, and shows the latest output of children you name. It never waits. Use it when the user asks, a child seems stuck, or a coordination decision needs a snapshot; do not call it repeatedly or in a loop to wait.
 - `subagent_stop` stops exact running or waiting children and keeps their sessions.
 
 ## Wait by notification
 
-A background child's report arrives as a message. While you are working, it lands at your next step; when you are idle, it starts your next turn.
+A child's report arrives as a message and wakes you. While you are working, it lands at your next step; when you are idle, it starts your next turn.
 
-After dispatching background work:
+After dispatching children:
 
-1. Continue only work that is independently useful to the requested result.
-2. If none remains, end the turn. A short progress note is enough when the user needs one.
-3. Do not call `subagent_status` in the same turn just because a child started. Ending the turn is the waiting mechanism.
-4. When a report arrives, treat it as that child's result and continue the original task: reconcile it, launch any queued follow-up work, and otherwise keep waiting for the remaining reports. Do not wait for the user or call a status tool to fetch the same result.
-5. When some children have reported and others are still running, never end a turn with an empty message; to the user that looks like a freeze. Write one short line, such as `3 of 5 workers done; waiting on the rest`, and end the turn.
-
-Check progress only when the user asks, a child has run far longer than its task should take, an interruption left its state unclear, or the answer changes an immediate coordination decision. After a check, act on it or end the turn. Never poll on a schedule, and never use a loop, timer, `sleep`, or background shell to schedule a later check.
+1. Continue only work that is independent of every running child.
+2. If none remains, end the turn now with a one-line status. Ending the turn is the waiting mechanism; reports arrive as messages and wake you.
+3. When a report arrives, treat it as that child's result and continue the original task: reconcile it, launch any queued follow-up work, and otherwise keep waiting for the remaining reports. Do not call a status tool to fetch the same result.
+4. When some children have reported and others are still active, never end a turn with an empty message; to the user that looks like a freeze. Write one short line, such as `3 of 5 workers done; waiting on the rest`, and end the turn.
+5. Do not call `subagent_status` repeatedly or in a loop to wait. Check it only when the user asks, a child has run far longer than its task should take, an interruption left its state unclear, or the answer changes an immediate coordination decision. After a check, act on it or end the turn.
+6. Never use a loop, timer, `sleep`, or background shell to wait.
+7. Do not tell a running child to hurry or wrap up on your own because other children finished or time passed; do that only when the user asks.
 
 ## Write complete assignments
 
@@ -44,7 +44,7 @@ Without `fork_turns`, the child sees only its prompt. State:
 - whether it may edit files or run commands;
 - the validation and evidence required before it reports done.
 
-Leave `fork_turns` unset for implementation, testing, and documentation work. Use a number of recent user turns only when that history materially matters, and `all` only when the full conversation is necessary. A fork copies user messages and finished assistant text, never tool calls or reasoning.
+Leave `fork_turns` unset for implementation, testing, and documentation work. Use a positive integer from 1 to 10 only when recent history materially matters; it copies that many complete preceding exchanges without truncation, attaches a trailing user message to the previous exchange, and copies only user messages and finished assistant text, never tool calls or reasoning. `fork_turns: 0` or omitting it copies nothing, and `fork_turns` applies only when starting a new child, never non-zero with `sessionID`.
 
 ## Agents, access, and isolation
 
@@ -67,7 +67,7 @@ Leave `isolation` unset for read-only work and for writers with clearly separate
 
 Parallelize independent reads freely, and concurrent writes only across clearly separate files. You stay responsible for resolving contradictions and validating the combined result.
 
-Children can send you updates (`<subagent_update>`), ask questions (`<subagent_question>`), and message their peers. A child that asked a question has stopped and reports nothing until you answer. Answer with `subagent_message`; when the answer needs the user's authority, ask the user instead of inventing one.
+Children can send you updates (`<subagent_update>`), ask questions (`<subagent_question>`), and message their peers. A child that calls `ask_parent` sends its question as a message, ends its turn, and waits; it reports nothing until you answer. Answer with `subagent_message`; the child resumes and its report arrives later as a message. When the answer needs the user's authority, ask the user instead of inventing one.
 
 Inspect a finished worktree child with `subagent_apply` and `action: "inspect"` before integrating it. Prefer `patch` when the source checkout has unrelated changes. Use `cherry-pick` or `merge` only on a clean checkout; both are tried in a temporary worktree first. Use `discard` only when losing that worktree is intended.
 

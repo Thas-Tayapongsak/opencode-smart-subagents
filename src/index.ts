@@ -4,7 +4,7 @@ import type { Plugin } from "@opencode/plugin";
 import { openCodeCompatibilityWarning, readCompatibilityRegistry } from "./compatibility.ts";
 import { handleEvent, load, state, type Ctx } from "./coordinator.ts";
 import { readSettings } from "./options.ts";
-import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_TOOLS } from "./prompt.ts";
+import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_SYSTEM_NOTE, PARENT_TOOLS, withSubagentDelta } from "./prompt.ts";
 import { createTools } from "./tools.ts";
 
 const PLUGIN_ID = "opencode-smart-subagents";
@@ -50,7 +50,20 @@ export default {
     const skill = readSkill("../skills/smart-subagents/SKILL.md");
 
     await ctx.tool.transform((editor) => {
-      for (const tool of tools) editor.add(tool);
+      for (const tool of tools) {
+        if (tool.name !== "subagent" || !editor.get("subagent")) {
+          editor.add(tool);
+          continue;
+        }
+        editor.update("subagent", (current) => {
+          current.description = withSubagentDelta(current.description);
+          current.input = tool.input;
+          delete current.output;
+          current.execute = tool.execute;
+          const { pinned: _pinned, ...hostOptions } = current.options ?? {};
+          current.options = { ...hostOptions, codemode: false };
+        });
+      }
     });
     await ctx.skill.transform((editor) => editor.add(skill));
 
@@ -62,6 +75,7 @@ export default {
       if (child) for (const name of PARENT_TOOLS) delete event.tools[name];
       if (!tracked) for (const name of CHILD_TOOLS) delete event.tools[name];
       if (tracked) event.system.push({ type: "text", text: CHILD_SYSTEM_NOTE });
+      else if (!child && event.tools.subagent) event.system.push({ type: "text", text: PARENT_SYSTEM_NOTE });
     });
 
     const controller = new AbortController();

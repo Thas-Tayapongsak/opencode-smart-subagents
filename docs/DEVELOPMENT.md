@@ -82,14 +82,14 @@ The server prints its password on start; the API uses HTTP basic auth with the u
 
 Use a scratch git repository with one commit as the session location, and run these scenarios:
 
-1. A background child: its report arrives in the parent as a `subagent` synthetic message and starts a parent turn.
-2. A background child that calls `ask_parent`: the question arrives, no report is sent when the child pauses, and the report arrives after `subagent_message` answers it.
-3. A foreground child with `capability: "read-only"` lists the four child tools plus read-only OpenCode tools such as `read` and `grep`, with no edit or shell tools, and cannot edit; a foreground child that asks a question returns the question as the tool result.
-4. `subagent_batch` with three children, where one messages another with `message_peer`, sends `message_parent`, and a third is stopped with `subagent_stop`: the peer message wakes its target, the update arrives, and the stopped child reports `cancelled`.
-5. `fork_turns: "all"` after the parent was told a fact: the child repeats it.
+1. A child started with `subagent`: the call returns at once with its session ID and status `running`; its report arrives in the parent as a `subagent` synthetic message and starts a parent turn.
+2. A child that calls `ask_parent`: the question arrives as a `<subagent_question>` message, no report is sent when the child pauses, `subagent_message` answers it, the child resumes, and its report arrives later as a message.
+3. A child started with `capability: "read-only"` lists the four child tools plus read-only OpenCode tools such as `read` and `grep`, with no edit or shell tools, and cannot edit. A child waiting after `ask_parent` is cancelled by `subagent_stop` without sending a report.
+4. `subagent_batch` with three children started at once, where one messages another with `message_peer`, sends `message_parent`, and a third is stopped with `subagent_stop`: the peer message wakes its target, the update arrives, and the stopped child reports `cancelled`.
+5. `fork_turns: 10` after the parent was told a fact: the child repeats it.
 6. `isolation: "worktree"`: the child's `pwd` is the worktree; `subagent_apply` with `inspect`, `merge`, and `discard` reports the change, merges it into the scratch repository, and removes the worktree and its branch. If your permission rules require approval, approve the edit permission prompts in the parent session.
 7. A prompt sent straight to a child session through the server API: its report still reaches the parent.
-8. Restart the test server while a background child runs `sleep 60`: after the restart, touch the location (`GET /api/plugin?location[directory]=<repo>`), and the parent's inbox has a `cancelled` report.
+8. Restart the test server while a child started with `subagent` runs `sleep 60`: after the restart, touch the location (`GET /api/plugin?location[directory]=<repo>`), and the parent's inbox has a `cancelled` report.
 
 Afterward, stop the test server, delete the test root, and remove any worktrees created in the scratch repository.
 

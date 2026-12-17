@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { CAPABILITIES, childRules, isCapability, type Capability } from "./capability.ts";
-import { children, load, save, settle, state, watch, type ChildRecord, type Ctx } from "./coordinator.ts";
-import { buildChildPrompt, forkTranscript, latestReport, parseForkTurns, type ContextMessage } from "./messages.ts";
+import { children, load, recordStatusCheck, save, state, watch, type ChildRecord, type Ctx } from "./coordinator.ts";
+import { buildChildPrompt, forkTranscript, latestReport, MAX_FORK_TURNS, parseForkTurns, type ContextMessage } from "./messages.ts";
 import { parseModelRef, type ModelRef } from "./options.ts";
 import * as text from "./prompt.ts";
 import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree, WORKTREE_ACTIONS, worktreeChangedFiles, type WorktreeAction } from "./worktree.ts";
@@ -19,7 +19,7 @@ const spawnFields = {
   description: str(text.PARAM.description),
   prompt: str(text.PARAM.prompt),
   model: str(text.PARAM.model),
-  fork_turns: str(text.PARAM.forkTurns),
+  fork_turns: { type: "integer", minimum: 0, maximum: MAX_FORK_TURNS, description: text.PARAM.forkTurns },
   isolation: { type: "string", enum: ISOLATIONS, description: text.PARAM.isolation },
   capability: { type: "string", enum: CAPABILITIES, description: text.PARAM.capability },
 } as const;
@@ -29,7 +29,7 @@ interface SpawnSpec {
   description: string;
   prompt: string;
   model?: string;
-  fork_turns?: string;
+  fork_turns: number;
   isolation?: (typeof ISOLATIONS)[number];
   capability?: Capability;
 }
@@ -52,7 +52,7 @@ function readSpec(value: unknown): SpawnSpec {
     description,
     prompt,
     model: optionalString(value.model),
-    fork_turns: optionalString(value.fork_turns),
+    fork_turns: parseForkTurns(value.fork_turns),
     isolation: isolation as SpawnSpec["isolation"],
     capability: capability as Capability | undefined,
   };
@@ -163,7 +163,7 @@ export function createTools(ctx: Ctx) {
   async function prepare(context: ToolContext, spec: SpawnSpec): Promise<Prepared> {
     const agent = await resolveAgent(spec.agent);
     await assertAllowed(context, agent.id);
-    return { spec, agent, model: spec.model ? await resolveModel(spec.model) : undefined, turns: parseForkTurns(spec.fork_turns) };
+    return { spec, agent, model: spec.model ? await resolveModel(spec.model) : undefined, turns: spec.fork_turns };
   }
 
   /** Asks once for edit permission on the source checkout when any prepared task creates a worktree. */
@@ -184,7 +184,8 @@ export function createTools(ctx: Ctx) {
       worktree = await describeWorktree(repoRoot, created.directory, parent.projectID);
     }
     const transcript =
-      prepared.turns === "none" ? undefined : forkTranscript((await ctx.session.context({ sessionID: parent.id })) as ContextMessage[], prepared.turns);
+      prepared.turns === 0 ? undefined : forkTranscript((await ctx.session.context({ sessionID: parent.id })) as ContextMessage[], prepared.turns);
+    const fork = { messages: transcript?.messages ?? 0, characters: transcript?.characters ?? 0 };
     const model = prepared.model ?? agent.model ?? parent.model;
     // Explicit permissions replace the ones a child would inherit from its parent session, so carry those over first.
     const child = await ctx.session.create({
@@ -217,57 +218,24 @@ export function createTools(ctx: Ctx) {
       updatedAt: Date.now(),
     };
     await save(ctx, record);
-    const prompt = buildChildPrompt({ prefix: text.CHILD_PROMPT_PREFIX, task: spec.prompt, transcript });
-    return { record, prompt, model };
+    const prompt = buildChildPrompt({ prefix: text.CHILD_PROMPT_PREFIX, task: spec.prompt, transcript: transcript?.text });
+    return { record, prompt, model, fork };
   }
 
-  /** Waits for a foreground child, stopping it if the parent's call is cancelled. */
-  async function waitForeground(record: ChildRecord, signal: AbortSignal) {
-    const shared = state();
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => {
-          void ctx.session.interrupt({ sessionID: record.id }).catch(() => undefined);
-          reject(new Error(`Subagent cancelled (sessionID: ${record.id})`));
-        };
-        if (signal.aborted) return abort();
-        signal.addEventListener("abort", abort, { once: true });
-        ctx.session.wait({ sessionID: record.id }).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-      });
-    } finally {
-      shared.foreground.delete(record.id);
-    }
-    const current = shared.records.get(record.id) ?? record;
-    if (current.status === "waiting" && current.question) {
-      // The child paused on a question, so it becomes a background child: its next report arrives as a message.
-      return { content: text.foregroundQuestion(record.id, current.question), metadata: { sessionID: record.id, status: "running" } };
-    }
-    const result = await settle(ctx, current);
-    if (result.state === "error") throw new Error(`Subagent failed (sessionID: ${record.id}): ${result.text}`);
-    if (result.state === "cancelled") throw new Error(`Subagent cancelled (sessionID: ${record.id})`);
-    return {
-      content: `<subagent sessionID="${record.id}" state="completed">\n${result.text}\n</subagent>`,
-      metadata: { sessionID: record.id, status: "completed" },
-    };
-  }
-
-  /** Sends a prompt to a child and either waits for it or starts its completion watcher. */
-  async function run(record: ChildRecord, prompt: string, background: boolean, signal: AbortSignal) {
-    const shared = state();
-    if (!background) shared.foreground.add(record.id);
+  /** Sends a prompt to a child and starts its completion watcher. */
+  async function run(record: ChildRecord, prompt: string, extra: Record<string, unknown> = {}) {
     try {
       await ctx.session.prompt({ sessionID: record.id, text: prompt });
     } catch (error) {
-      shared.foreground.delete(record.id);
       record.status = "failed";
       await save(ctx, record);
       throw new Error(`Failed to prompt subagent ${record.id}: ${String(error)}`);
     }
-    if (background) {
-      watch(ctx, record.id);
-      return { content: text.backgroundStarted(record.id, record.agent, record.worktree?.path), metadata: { sessionID: record.id, status: "running" } };
-    }
-    return waitForeground(record, signal);
+    watch(ctx, record.id);
+    return {
+      content: text.backgroundStarted(record.id, record.agent, record.worktree?.path),
+      metadata: { sessionID: record.id, status: "running", ...extra },
+    };
   }
 
   /** Steers a running child, answers its question, or starts its next turn; its watcher sends the next report. */
@@ -279,54 +247,62 @@ export function createTools(ctx: Ctx) {
     watch(ctx, record.id);
   }
 
+  const executeSubagent: ToolInfo["execute"] = async (input, context) => {
+    const parent = await requireParent(context.sessionID);
+    const spec = readSpec(input);
+    const continueID = optionalString((input as { sessionID?: unknown }).sessionID);
+    await context.progress({ status: "running" });
+
+    if (continueID) {
+      if (spec.fork_turns !== 0) {
+        throw new Error(`fork_turns only applies when starting a new subagent; omit fork_turns or pass 0 when continuing ${continueID}.`);
+      }
+      if (spec.isolation === "worktree" || (spec.capability !== undefined && spec.capability !== "all")) {
+        throw new Error(`isolation and capability only apply when starting a new subagent; omit them when continuing ${continueID}.`);
+      }
+      const record = await ownChild(continueID, parent.id);
+      if (record.status === "running") {
+        // Like OpenCode's built-in tool, a running child takes the prompt mid-run and still sends one report.
+        if (spec.agent !== record.agent || spec.model) throw new Error(`Subagent ${record.id} is running. Wait for its report before switching its agent or model.`);
+        await assertAllowed(context, record.agent);
+        await steer(record, spec.prompt);
+        return { content: text.steered("Steered", record.id), metadata: { sessionID: record.id, status: "running" } };
+      }
+      const agent = await resolveAgent(spec.agent);
+      await assertAllowed(context, agent.id);
+      const model = spec.model ? await resolveModel(spec.model) : agent.id !== record.agent ? agent.model : undefined;
+      if (agent.id !== record.agent) await ctx.session.switchAgent({ sessionID: record.id, agent: agent.id });
+      if (model) await ctx.session.switchModel({ sessionID: record.id, model });
+      record.agent = agent.id;
+      record.status = "running";
+      record.question = undefined;
+      await save(ctx, record);
+      await context.progress({ sessionID: record.id, status: "running" });
+      return run(record, spec.prompt);
+    }
+
+    const prepared = await prepare(context, spec);
+    await assertWorktreeEdit(parent, [prepared], context);
+    const { record, prompt, fork } = await create(parent, prepared);
+    await context.progress({ sessionID: record.id, status: "running" });
+    return run(record, prompt, { fork });
+  };
+
+  const subagentInput = {
+    type: "object",
+    properties: {
+      ...spawnFields,
+      sessionID: str(text.PARAM.sessionID),
+    },
+    required: ["agent", "description", "prompt"],
+  } as const;
+
   const subagent: ToolInfo = {
     name: "subagent",
-    description: text.SUBAGENT_DESCRIPTION,
+    description: text.withSubagentDelta(text.SUBAGENT_FALLBACK_DESCRIPTION),
     options: { codemode: false },
-    input: {
-      type: "object",
-      properties: {
-        ...spawnFields,
-        sessionID: str(text.PARAM.sessionID),
-        background: { type: "boolean", description: text.PARAM.background },
-      },
-      required: ["agent", "description", "prompt"],
-    },
-    async execute(input, context) {
-      const parent = await requireParent(context.sessionID);
-      const spec = readSpec(input);
-      const background = (input as { background?: unknown }).background === true;
-      const continueID = optionalString((input as { sessionID?: unknown }).sessionID);
-      await context.progress({ status: "running" });
-
-      if (continueID) {
-        const record = await ownChild(continueID, parent.id);
-        if (record.status === "running") {
-          // Like OpenCode's built-in tool, a running child takes the prompt mid-run and still sends one report.
-          if (spec.agent !== record.agent || spec.model) throw new Error(`Subagent ${record.id} is running. Wait for its report before switching its agent or model.`);
-          await assertAllowed(context, record.agent);
-          await steer(record, spec.prompt);
-          return { content: text.steered("Steered", record.id), metadata: { sessionID: record.id, status: "running" } };
-        }
-        const agent = await resolveAgent(spec.agent);
-        await assertAllowed(context, agent.id);
-        const model = spec.model ? await resolveModel(spec.model) : agent.id !== record.agent ? agent.model : undefined;
-        if (agent.id !== record.agent) await ctx.session.switchAgent({ sessionID: record.id, agent: agent.id });
-        if (model) await ctx.session.switchModel({ sessionID: record.id, model });
-        record.agent = agent.id;
-        record.status = "running";
-        record.question = undefined;
-        await save(ctx, record);
-        await context.progress({ sessionID: record.id, status: "running" });
-        return run(record, spec.prompt, background, context.signal);
-      }
-
-      const prepared = await prepare(context, spec);
-      await assertWorktreeEdit(parent, [prepared], context);
-      const { record, prompt } = await create(parent, prepared);
-      await context.progress({ sessionID: record.id, status: "running" });
-      return run(record, prompt, background, context.signal);
-    },
+    input: subagentInput,
+    execute: executeSubagent,
   };
 
   const batch: ToolInfo = {
@@ -355,10 +331,12 @@ export function createTools(ctx: Ctx) {
       await assertWorktreeEdit(parent, prepared, context);
 
       const started: ChildRecord[] = [];
+      const forks: { sessionID: string; messages: number; characters: number }[] = [];
       try {
         for (const item of prepared) {
-          const { record, prompt } = await create(parent, item);
+          const { record, prompt, fork } = await create(parent, item);
           started.push(record);
+          forks.push({ sessionID: record.id, ...fork });
           await ctx.session.prompt({ sessionID: record.id, text: prompt });
           watch(ctx, record.id);
         }
@@ -372,8 +350,8 @@ export function createTools(ctx: Ctx) {
       }
       const lines = started.map((record) => `- ${record.id} (${record.agent}${record.worktree ? `, worktree ${record.worktree.path}` : ""}): ${record.description}`);
       return {
-        content: [`Started ${started.length} subagents in the background:`, ...lines, "Each report will arrive as a message. Continue independent work or end your turn; don't poll for them."].join("\n"),
-        metadata: { sessionIDs: started.map((record) => record.id), status: "running" },
+        content: text.batchStarted(lines),
+        metadata: { sessionIDs: started.map((record) => record.id), status: "running", forks },
       };
     },
   };
@@ -384,7 +362,7 @@ export function createTools(ctx: Ctx) {
     options: { codemode: false },
     input: {
       type: "object",
-      properties: { sessionID: str(text.PARAM.messageTarget), message: str(text.PARAM.message) },
+      properties: { sessionID: str(text.PARAM.messageTarget), message: str(text.PARAM.subagentMessage) },
       required: ["sessionID", "message"],
     },
     async execute(input, context) {
@@ -392,6 +370,7 @@ export function createTools(ctx: Ctx) {
       const { sessionID, message: body } = input as { sessionID?: unknown; message?: unknown };
       if (typeof sessionID !== "string" || typeof body !== "string" || !body.trim()) throw new Error("sessionID and message are required.");
       const record = await ownChild(sessionID, parent.id);
+      await assertAllowed(context, record.agent);
       const verb = record.status === "waiting" ? "Answered" : record.status === "running" ? "Steered" : "Continued";
       await steer(record, body);
       return { content: text.steered(verb, record.id), metadata: { sessionID: record.id, status: "running" } };
@@ -413,6 +392,7 @@ export function createTools(ctx: Ctx) {
       for (const id of named) await ownChild(id, parent.id);
       const list = children(parent.id).sort((a, b) => a.createdAt - b.createdAt);
       if (list.length === 0) return { content: "You have no subagents." };
+      const unchanged = recordStatusCheck(parent.id);
       const now = Date.now();
       const lines: string[] = [];
       for (const record of list) {
@@ -425,7 +405,8 @@ export function createTools(ctx: Ctx) {
           lines.push(latest ? `  Latest output:\n${latest.slice(-4_000).replace(/^/gm, "    ")}` : "  No output yet.");
         }
       }
-      return { content: lines.join("\n") };
+      const content = lines.join("\n");
+      return { content: unchanged ? `${content}\n\n${text.STATUS_UNCHANGED_NOTE}` : content };
     },
   };
 
@@ -483,7 +464,9 @@ export function createTools(ctx: Ctx) {
       const record = await ownChild(sessionID, parent.id);
       const worktree = record.worktree;
       if (!worktree) throw new Error(`Subagent ${sessionID} has no isolated worktree.`);
-      if (record.status === "running" && action !== "inspect") throw new Error(`Subagent ${sessionID} is still running; wait for its report or stop it before ${action}.`);
+      if ((record.status === "running" || record.status === "waiting") && action !== "inspect") {
+        throw new Error(`Subagent ${sessionID} is still active; wait for its report, answer it, or stop it before ${action}.`);
+      }
 
       if (action === "inspect") {
         const result = await inspectWorktree(worktree);
@@ -556,16 +539,13 @@ export function createTools(ctx: Ctx) {
       record.status = "waiting";
       record.question = question.trim();
       await save(ctx, record);
-      // A foreground parent is blocked in its subagent call, which returns the question once this turn ends.
-      if (!state().foreground.has(record.id)) {
-        await ctx.session.synthetic({
-          sessionID: record.parentID,
-          description: record.description,
-          text: text.questionMessage(record, record.question),
-          metadata: { source: "subagent-question", childID: record.id },
-          delivery: "steer",
-        });
-      }
+      await ctx.session.synthetic({
+        sessionID: record.parentID,
+        description: record.description,
+        text: text.questionMessage(record, record.question),
+        metadata: { source: "subagent-question", childID: record.id },
+        delivery: "steer",
+      });
       return { content: "Your parent has the question. End your turn now; the answer will arrive as your next message." };
     },
   };

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { latestError, latestReport, type ContextMessage } from "./messages.ts";
 import type { Delivery } from "./options.ts";
-import { NO_TEXT, resultMessage, type ResultState } from "./prompt.ts";
+import { NO_TEXT, reportMessage, type ResultState } from "./prompt.ts";
 import type { WorktreeInfo } from "./worktree.ts";
 
 export type Ctx = Plugin.Context;
@@ -29,8 +29,10 @@ interface State {
   loading?: Promise<void>;
   /** Children whose current run has a completion watcher. */
   watching: Set<string>;
-  /** Children a foreground `subagent` call is waiting on; that call reports their result itself. */
-  foreground: Set<string>;
+  /** Children currently delivering a report to their parent. */
+  delivering: Set<string>;
+  /** Last child-status snapshot shown per parent, used to flag repeated status checks. */
+  statusSnapshots: Map<string, string>;
   /** Live plugin instances, one per location, used when a watcher's own instance has gone away. */
   contexts: Set<Ctx>;
   delivery: Delivery;
@@ -50,7 +52,8 @@ export function state(): State {
   globalState[KEY] ??= {
     records: new Map(),
     watching: new Set(),
-    foreground: new Set(),
+    delivering: new Set(),
+    statusSnapshots: new Map(),
     contexts: new Set(),
     delivery: "steer",
     seenEvents: new Set(),
@@ -89,6 +92,19 @@ export function load(ctx: Ctx): Promise<void> {
 
 export const children = (parentID: string) => [...state().records.values()].filter((record) => record.parentID === parentID);
 
+/** Records a parent's current child-status snapshot and returns true when it matches the previous status check. */
+export function recordStatusCheck(parentID: string): boolean {
+  const shared = state();
+  const snapshot = children(parentID)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .map((record) => `${record.id}:${record.status}:${record.question ?? ""}`)
+    .join("\n");
+  const unchanged = shared.statusSnapshots.get(parentID) === snapshot;
+  shared.statusSnapshots.set(parentID, snapshot);
+  if (shared.statusSnapshots.size > 1_000) shared.statusSnapshots.delete(shared.statusSnapshots.keys().next().value!);
+  return unchanged;
+}
+
 function liveContext(preferred: Ctx): Ctx | undefined {
   const contexts = state().contexts;
   if (contexts.has(preferred)) return preferred;
@@ -113,36 +129,37 @@ export async function outcome(ctx: Ctx, record: ChildRecord): Promise<{ state: R
 
 const statusOf = (result: ResultState): ChildStatus => (result === "completed" ? "completed" : result === "error" ? "failed" : "cancelled");
 
-/** Records the result of a child's last run and returns it. */
-export async function settle(ctx: Ctx, record: ChildRecord) {
-  const result = await outcome(ctx, record);
-  record.status = statusOf(result.state);
-  await save(ctx, record);
-  return result;
-}
-
 /** Sends the report to the parent, then records it. A failed send leaves the child running, so a restart retries it. */
 async function deliver(ctx: Ctx, record: ChildRecord) {
-  const result = await outcome(ctx, record);
-  await ctx.session.synthetic({
-    sessionID: record.parentID,
-    description: record.description,
-    text: resultMessage(record, result.state, result.text),
-    metadata: { source: "subagent", childID: record.id, agent: record.agent, state: result.state },
-    delivery: state().delivery,
-  });
-  record.status = statusOf(result.state);
-  await save(ctx, record);
+  const shared = state();
+  shared.delivering.add(record.id);
+  try {
+    const result = await outcome(ctx, record);
+    const siblings = children(record.parentID).filter((child) => child.id !== record.id && !shared.delivering.has(child.id));
+    const running = siblings.some((child) => child.status === "running");
+    const waiting = siblings.some((child) => child.status === "waiting");
+    await ctx.session.synthetic({
+      sessionID: record.parentID,
+      description: record.description,
+      text: reportMessage(record, result.state, result.text, { running, waiting }),
+      metadata: { source: "subagent", childID: record.id, agent: record.agent, state: result.state },
+      delivery: shared.delivery,
+    });
+    record.status = statusOf(result.state);
+    await save(ctx, record);
+  } finally {
+    shared.delivering.delete(record.id);
+  }
 }
 
 /**
- * Waits for a background child to go idle, then delivers its report to the parent. One watcher per child: OpenCode's
- * wait follows runs that start while it waits, such as a steer. A child waiting on its question reports nothing,
+ * Waits for a child to go idle, then delivers its report to the parent. One watcher per child: OpenCode's wait
+ * follows runs that start while it waits, such as a steer. A child waiting on its question reports nothing,
  * because the question already reached the parent.
  */
 export function watch(ctx: Ctx, id: string) {
   const shared = state();
-  if (shared.watching.has(id) || shared.foreground.has(id)) return;
+  if (shared.watching.has(id)) return;
   shared.watching.add(id);
   void (async () => {
     let current: Ctx | undefined = ctx;
@@ -158,7 +175,7 @@ export function watch(ctx: Ctx, id: string) {
     }
     shared.watching.delete(id);
     const record = shared.records.get(id);
-    if (!record || record.status !== "running" || shared.foreground.has(id)) return;
+    if (!record || record.status !== "running") return;
     await deliver(liveContext(current!) ?? current!, record);
   })().catch((error) => {
     shared.watching.delete(id);
@@ -181,7 +198,7 @@ export function handleEvent(ctx: Ctx, event: { id?: string; type: string; data?:
   const id = (event.data as { sessionID?: unknown } | undefined)?.sessionID;
   if (typeof id !== "string") return;
   const record = shared.records.get(id);
-  if (!record || shared.watching.has(id) || shared.foreground.has(id)) return;
+  if (!record || shared.watching.has(id)) return;
   if (record.status !== "running" || record.question) {
     record.status = "running";
     record.question = undefined;

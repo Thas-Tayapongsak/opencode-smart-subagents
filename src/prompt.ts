@@ -3,35 +3,52 @@
 export const PARENT_TOOLS = ["subagent", "subagent_batch", "subagent_message", "subagent_status", "subagent_stop", "subagent_apply"] as const;
 export const CHILD_TOOLS = ["message_parent", "ask_parent", "list_peers", "message_peer"] as const;
 
-/** OpenCode's own subagent plugin appends the list of available subagents to this description. */
-export const SUBAGENT_DESCRIPTION = [
+/** Shared background-return and wait rule used by the launcher tool descriptions. */
+export const SPAWN_CORE =
+  "Returns immediately; each report arrives later as a message and wakes you. Waiting means ending your turn: never run sleep commands, timers, or polling loops, and use subagent_status only when a snapshot is needed, not repeatedly to wait.";
+
+export const SUBAGENT_FALLBACK_DESCRIPTION = [
   "Start a subagent in a child session, or continue one by passing its sessionID.",
   "Delegate only when the user asks for subagents, delegation, or parallel work.",
-  "Foreground (the default) waits for a child that is not running and returns its final report; continuing a running child steers it and returns at once. With background=true the call returns at once and the report arrives later as a message; don't poll for it.",
-  "A new child sees only its prompt unless fork_turns is set, so state the goal, relevant paths and facts, allowed scope, and the report you expect.",
-  "While it works, a child can send you updates and questions. Steer it or answer with subagent_message.",
-].join("\n");
+  "A new child sees only its prompt unless fork_turns is positive, so state the goal, relevant paths and facts, allowed scope, and the report you expect.",
+].join(" ");
 
-export const BATCH_DESCRIPTION =
-  "Start several independent background subagents at once. If one fails to start, already-started children are interrupted and the call returns an error. Each report arrives as its own message; don't poll for them.";
+/** Plugin-specific additions appended to the host subagent description, or to the fallback description. */
+export const SUBAGENT_DELTA = [
+  SPAWN_CORE,
+  'fork_turns copies recent parent exchanges into a new child; isolation "worktree" runs concurrent writers in an isolated checkout; capability narrows edits and shell access.',
+  "While it works, a child can send updates and questions. Use subagent_message to answer it, steer a running child, correct scope, or relay user instructions; do not tell a running child to hurry or wrap up on your own, only when the user asks.",
+].join(" ");
+
+/** Appends the plugin delta once, leaving an existing host description and any earlier append intact. */
+export function withSubagentDelta(description: string) {
+  return description.includes(SUBAGENT_DELTA) ? description : `${description}\n\n${SUBAGENT_DELTA}`;
+}
+
+export const BATCH_DESCRIPTION = [
+  "Start several independent new subagents at once; tasks lists their spawn inputs. If one fails to start, already-started children are interrupted and the call returns an error.",
+  SPAWN_CORE,
+].join(" ");
+
+/** Always-visible guidance injected into parent sessions. */
+export const PARENT_SYSTEM_NOTE =
+  "Waiting for subagents means ending your turn; report messages wake you. End with a one-line status when no independent work remains. Do not call subagent_status repeatedly, run sleep commands or timers, or tell running children to hurry or wrap up on your own.";
 
 export const PARAM = {
   agent: "Subagent to run, from the list of available subagents.",
   description: "Short 3-5 word label shown to the user.",
   prompt: "Complete task: goal, context, paths, scope, and the report you expect.",
   sessionID: "Continue this child session instead of starting a new one. A running child takes the prompt mid-run.",
-  background: "Return at once; the report arrives later as a message. Default false.",
   model:
     'Set only when the user asks for a specific model. Written as "providerID/modelID" or "providerID/modelID#variant". Default: the agent\'s model, otherwise yours.',
-  forkTurns:
-    'Your conversation to copy into a new child: "all" or a number of recent user turns. Default none. Use it only when that history matters to the task.',
+  forkTurns: "Copy recent parent context into a new child: integer 0 to 10, default 0. New child only.",
   isolation:
     'Use "worktree" only when concurrent writers would overlap: the child then works in its own git worktree, which needs a clean checkout. Default none.',
   capability:
     '"read-only" (no edits or shell), "execute" (shell but no edits), "read-write" (edits but no shell), or "all". Default: the agent\'s own permissions.',
   tasks: "The subagents to start.",
   messageTarget: "Child sessionID.",
-  message: "Guidance, an answer to its question, or the next task.",
+  subagentMessage: "Answer, steer, or give the next task; do not tell a running child to hurry or wrap up on your own.",
   statusIDs: "Child sessionIDs whose latest output to include. Omit to list every child.",
   stopIDs: "Child sessionIDs to stop.",
   applyTarget: "SessionID of a child that ran with isolation worktree.",
@@ -43,10 +60,10 @@ export const PARAM = {
 } as const;
 
 export const MESSAGE_DESCRIPTION =
-  "Send a message to one of your subagents. It steers a running child, answers a child's question, or starts an idle child's next turn. The child's next report arrives as a message.";
+  "Answer a child's question, steer it, correct scope, relay user instructions, or start an idle child's next turn. Reports arrive as messages. Do not tell a running child to hurry or wrap up on your own.";
 
 export const STATUS_DESCRIPTION =
-  "Show your subagents' status and pending questions, plus the latest output of any you name. It never waits. Use it when the user asks, when a child seems stuck, or when a coordination decision depends on it; results arrive on their own.";
+  "Show a snapshot of subagent status, pending questions, and named children's latest output. It never waits. Use it when the user asks, a child seems stuck, or a coordination decision needs it; reports arrive as messages.";
 
 export const STOP_DESCRIPTION = "Stop running or waiting subagents. Their sessions and partial work are kept, and they can be continued later.";
 
@@ -97,24 +114,48 @@ export function peerMessage(from: { id: string; description: string }, message: 
   return `<peer_message sessionID="${from.id}" description="${attr(from.description)}">\n${message}\n</peer_message>`;
 }
 
+const waitGuidance = (reports: "report message" | "report messages") =>
+  `Continue only work independent of every running child; if none remains, end your turn now with a one-line status and wait for the ${reports} instead of calling subagent_status repeatedly. Do not run sleep or timer commands, and do not tell running children to hurry or wrap up on your own.`;
+
+export const WAIT_FOR_REPORT = waitGuidance("report message");
+export const WAIT_FOR_REPORTS = waitGuidance("report messages");
+
+export const ACTIVE_CHILDREN_REMINDER =
+  "Other subagents are still running; their reports arrive as messages. Review this report; if no new independent work remains, end your turn now instead of checking status repeatedly. Do not tell running children to hurry or wrap up on your own.";
+
+export const WAITING_CHILDREN_REMINDER =
+  "Other subagents are waiting for your answer; answer them with subagent_message. Review this report, and if no new independent work remains, end your turn instead of checking status repeatedly.";
+
+export const STATUS_UNCHANGED_NOTE =
+  "Note: no child state changed since the last check; end your turn and let report messages wake you; check again when the user asks, a child seems stuck, or a coordination decision depends on it.";
+
+export function reportMessage(
+  child: { id: string; description: string },
+  state: ResultState,
+  text: string,
+  active: { running: boolean; waiting: boolean },
+) {
+  const report = resultMessage(child, state, text);
+  const reminders = [
+    ...(active.running ? [ACTIVE_CHILDREN_REMINDER] : []),
+    ...(active.waiting ? [WAITING_CHILDREN_REMINDER] : []),
+  ];
+  return reminders.length ? [report, ...reminders].join("\n\n") : report;
+}
+
+export function batchStarted(lines: readonly string[]) {
+  return [`Started ${lines.length} subagents:`, ...lines, `Each report will arrive as its own message. ${WAIT_FOR_REPORTS}`].join("\n");
+}
+
 export function backgroundStarted(id: string, agent: string, worktree?: string) {
   return [
-    `Started subagent ${id} (${agent}${worktree ? `, worktree ${worktree}` : ""}) in the background.`,
-    "Its report will arrive as a message. Continue independent work or end your turn; don't poll for it or duplicate its work.",
+    `Started subagent ${id} (${agent}${worktree ? `, worktree ${worktree}` : ""}).`,
+    `Its report will arrive as a message. ${WAIT_FOR_REPORT}`,
   ].join("\n");
 }
 
 export function steered(verb: "Steered" | "Answered" | "Continued", id: string) {
   return `${verb} subagent ${id}. Its report will arrive as a message.`;
-}
-
-export function foregroundQuestion(id: string, question: string) {
-  return [
-    `<subagent_question sessionID="${id}">`,
-    question,
-    "</subagent_question>",
-    "The subagent paused for your answer and now waits as a background child. Answer with subagent_message; its report will arrive as a message.",
-  ].join("\n");
 }
 
 export const NO_TEXT = "Subagent completed without a text response.";

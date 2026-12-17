@@ -18,17 +18,16 @@ stateDiagram-v2
   running --> completed
   running --> failed
   running --> cancelled: subagent_stop or interruption
+  waiting --> cancelled: subagent_stop
   running --> running: subagent_message or subagent with its sessionID (steer)
   completed --> running: subagent_message, message_peer, or continue
   failed --> running
   cancelled --> running
 ```
 
-A background tool call sends the first prompt and starts a watcher. The watcher follows runs that begin while it waits, such as a steer or a later message. When the child goes idle, the watcher reads its outcome and newest report, sends the synthetic message to the parent, and then saves the final status.
+A `subagent` call sends the first prompt, starts a watcher, and returns at once with one child's session ID and status `running`. A `subagent_batch` call does the same for each task and returns each child's session ID. The watcher follows runs that begin while it waits, such as a steer or a later message. When the child goes idle, the watcher reads its outcome and newest report, sends the synthetic message to the parent, and then saves the final status.
 
-A child waiting after `ask_parent` ends its turn without a report, because the question already reached the parent. The next message to the child sets it back to `running` and starts a new watcher.
-
-A foreground `subagent` call waits for the child directly and returns the report as its tool result. Watchers and `ask_parent` skip foreground children. If the child asks a question, the call returns the question and the child waits as a background child.
+A child waiting after `ask_parent` ends its turn without a report, because the question already reached the parent as a message. The next message to the child sets it back to `running` and starts a new watcher. Every child reports through its watcher, and `subagent_stop` cancels running or waiting children.
 
 Any run of a known child that the plugin did not start, such as a run started through the server API, starts a watcher from OpenCode's run-start event. Every plugin instance receives every event, so handled event IDs are deduplicated.
 
@@ -49,7 +48,7 @@ During shutdown, a session outcome can still describe the previous run. The coor
 
 User-facing tools, inputs, and options are owned by [README.md](../README.md). The user-facing [limits](../README.md#limits) are owned there too.
 
-- The plugin overrides the built-in `subagent` tool instead of adding a second launcher. One launch tool is clearer for the model, and keeping the built-in name, inputs, and metadata preserves compatibility with consumers.
+- The plugin overrides the built-in `subagent` tool instead of adding a second launcher. One launch tool is clearer for the model, and keeping the built-in name and metadata while covering its input fields preserves compatibility with consumers. The host description is preserved with the plugin delta appended, the plugin's own input schema replaces the host input schema, and any host output schema is dropped.
 - `ask_parent` does not block. A tool call waiting for the parent would hold the child's run open across instance unloads and restarts.
 - Capability modes deny only `edit` and `shell`. Denying everything and then allowing reads would also override OpenCode's built-in access to tool-output and temporary directories. The trade-off is that MCP and plugin tools keep the agent's permissions.
 - Every child gets session rules denying OpenCode's session move and rename tools and worktree create and remove tools. A wholly denied tool drops out of the code-mode catalog. Explicit session permissions replace inherited ones, so the parent's session rules are copied in first.
