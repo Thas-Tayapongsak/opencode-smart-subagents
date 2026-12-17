@@ -1,9 +1,10 @@
+import * as path from "node:path";
 import { CAPABILITIES, childRules, isCapability, type Capability } from "./capability.ts";
 import { children, load, save, settle, state, watch, type ChildRecord, type Ctx } from "./coordinator.ts";
 import { buildChildPrompt, forkTranscript, latestReport, parseForkTurns, type ContextMessage } from "./messages.ts";
 import { parseModelRef, type ModelRef } from "./options.ts";
 import * as text from "./prompt.ts";
-import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree, WORKTREE_ACTIONS, type WorktreeAction } from "./worktree.ts";
+import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree, WORKTREE_ACTIONS, worktreeChangedFiles, type WorktreeAction } from "./worktree.ts";
 
 type ToolEditor = Parameters<Parameters<Ctx["tool"]["transform"]>[0]>[0];
 type ToolInfo = Parameters<ToolEditor["add"]>[0];
@@ -59,6 +60,16 @@ function readSpec(value: unknown): SpawnSpec {
 
 const slug = (value: string) =>
   value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "subagent";
+
+/** Converts a target path to the edit permission resource OpenCode expects for `parent`. */
+function editResource(parent: SessionInfo, repoRoot: string, target: string): string {
+  const absolute = path.resolve(target);
+  const relativeToRoot = path.relative(path.resolve(repoRoot), absolute);
+  const insideRoot = relativeToRoot === "" || (relativeToRoot !== ".." && !relativeToRoot.startsWith(`..${path.sep}`) && !path.isAbsolute(relativeToRoot));
+  if (!insideRoot) return absolute.split(path.sep).join("/");
+  const relative = path.relative(path.resolve(parent.location.directory), absolute);
+  return (relative || ".").split(path.sep).join("/");
+}
 
 /** Plugin tools registered for one location, sharing the process-wide coordinator. */
 export function createTools(ctx: Ctx) {
@@ -125,15 +136,21 @@ export function createTools(ctx: Ctx) {
     return agent;
   }
 
-  async function assertAllowed(context: ToolContext, agentID: string) {
+  async function assertPermission(context: ToolContext, request: { action: "subagent" | "edit"; resources: string[]; save: string[] }) {
     await ctx.permission.assert({
-      action: "subagent",
-      resources: [agentID],
-      save: [agentID],
+      ...request,
       sessionID: context.sessionID,
       agent: context.agent,
       source: { type: "tool", messageID: context.messageID, id: context.id },
     });
+  }
+
+  async function assertAllowed(context: ToolContext, agentID: string) {
+    await assertPermission(context, { action: "subagent", resources: [agentID], save: [agentID] });
+  }
+
+  async function assertEdit(context: ToolContext, resources: string[]) {
+    await assertPermission(context, { action: "edit", resources, save: ["*"] });
   }
 
   interface Prepared {
@@ -147,6 +164,14 @@ export function createTools(ctx: Ctx) {
     const agent = await resolveAgent(spec.agent);
     await assertAllowed(context, agent.id);
     return { spec, agent, model: spec.model ? await resolveModel(spec.model) : undefined, turns: parseForkTurns(spec.fork_turns) };
+  }
+
+  /** Asks once for edit permission on the source checkout when any prepared task creates a worktree. */
+  async function assertWorktreeEdit(parent: SessionInfo, prepared: Prepared[], context: ToolContext) {
+    if (!prepared.some((item) => item.spec.isolation === "worktree")) return;
+    const repoRoot = await cleanRepoRoot(parent.location.directory);
+    const resources = new Set([editResource(parent, repoRoot, repoRoot)]);
+    await assertEdit(context, [...resources]);
   }
 
   /** Creates the child session and records it; the caller sends the first prompt. */
@@ -297,6 +322,7 @@ export function createTools(ctx: Ctx) {
       }
 
       const prepared = await prepare(context, spec);
+      await assertWorktreeEdit(parent, [prepared], context);
       const { record, prompt } = await create(parent, prepared);
       await context.progress({ sessionID: record.id, status: "running" });
       return run(record, prompt, background, context.signal);
@@ -326,6 +352,7 @@ export function createTools(ctx: Ctx) {
       const specs = tasks.map(readSpec);
       const prepared: Prepared[] = [];
       for (const spec of specs) prepared.push(await prepare(context, spec));
+      await assertWorktreeEdit(parent, prepared, context);
 
       const started: ChildRecord[] = [];
       try {
@@ -467,18 +494,17 @@ export function createTools(ctx: Ctx) {
         };
       }
       if (action === "discard") {
-        await ctx.permission.assert({
-          action: "edit",
-          resources: [worktree.path],
-          sessionID: context.sessionID,
-          agent: context.agent,
-          source: { type: "tool", messageID: context.messageID, id: context.id },
-        });
+        await assertEdit(context, [editResource(parent, worktree.repoRoot, worktree.path)]);
         await ctx.worktree.remove({ projectID: worktree.projectID, directory: worktree.path, force: true });
         await deleteWorktreeBranch(worktree);
         record.worktree = undefined;
         await save(ctx, record);
         return { content: `Discarded the worktree ${worktree.path} and branch ${worktree.branch} of ${sessionID}.`, metadata: { sessionID, action } };
+      }
+      const files = await worktreeChangedFiles(worktree, action);
+      if (files.length > 0) {
+        const resources = new Set(files.map((file) => editResource(parent, worktree.repoRoot, path.resolve(worktree.repoRoot, file))));
+        await assertEdit(context, [...resources]);
       }
       const result = action === "patch" ? await patchWorktree(worktree) : await integrateWorktree(worktree, action, record.description);
       return {

@@ -76,6 +76,16 @@ export async function inspectWorktree(info: WorktreeInfo) {
   return { dirty: !!status, files: [...new Set([...changed, ...untracked])], commits };
 }
 
+/** Files an apply action can write to the source checkout, sorted and deduplicated. */
+export async function worktreeChangedFiles(info: WorktreeInfo, action: "patch" | "cherry-pick" | "merge"): Promise<string[]> {
+  const files = new Set((await inspectWorktree(info)).files);
+  if (action !== "patch" && info.branch !== "HEAD") {
+    const touched = lines(await git(["-C", info.repoRoot, "log", "--format=", "--name-only", `${info.baseCommit}..${info.branch}`]));
+    for (const file of touched) files.add(file);
+  }
+  return [...files].sort();
+}
+
 /** Applies every change since the worktree's starting commit, committed or not, to the source checkout as a patch. */
 export async function patchWorktree(info: WorktreeInfo) {
   await git(["-C", info.path, "add", "-N", "--", "."]);

@@ -59,6 +59,9 @@ function fakeContext() {
   const tools: any[] = [];
   const hooks: Record<string, (event: any) => unknown> = {};
   const skills: any[] = [];
+  const permissionAssertions: any[] = [];
+  const worktreeCreates: any[] = [];
+  let onPermission: (input: any) => void | Promise<void> = () => undefined;
   let created = 0;
   let failSynthetic = false;
   /** What a child does when prompted; defaults to replying with a report. */
@@ -149,11 +152,22 @@ function fakeContext() {
         agentID === "build" ? { data: { id: "build", mode: "primary" } } : agentID === "missing" ? Promise.reject(new Error("missing")) : { data: { id: agentID, mode: "subagent" } },
     },
     model: { list: async () => ({ data: [{ providerID: "p", id: "cheap", variants: [{ id: "low" }] }] }) },
-    permission: { assert: async () => undefined },
+    permission: {
+      assert: async (input: any) => {
+        permissionAssertions.push(input);
+        await onPermission(input);
+      },
+    },
     tool: { transform: async (callback: (editor: any) => void) => callback({ add: (tool: any) => tools.push(tool) }) },
     skill: { transform: async (callback: (editor: any) => void) => callback({ add: (skill: any) => skills.push(skill) }) },
     event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
-    worktree: { create: async () => ({ directory: "/wt" }), remove: async () => undefined },
+    worktree: {
+      create: async (input: any) => {
+        worktreeCreates.push(input);
+        return { directory: "/wt" };
+      },
+      remove: async () => undefined,
+    },
   };
 
   return {
@@ -165,6 +179,8 @@ function fakeContext() {
     tools,
     hooks,
     skills,
+    permissionAssertions,
+    worktreeCreates,
     busy,
     finish,
     addSession(session: Partial<FakeSession> & { id: string }) {
@@ -172,6 +188,9 @@ function fakeContext() {
     },
     setOnPrompt(handler: typeof onPrompt) {
       onPrompt = handler;
+    },
+    setPermission(handler: (input: any) => void | Promise<void>) {
+      onPermission = handler;
     },
     setFailSynthetic(value: boolean) {
       failSynthetic = value;
@@ -615,6 +634,230 @@ test("a conflicting merge is caught in preflight and leaves the checkout unchang
     assert.equal(git(scratch.repo, "status", "--porcelain"), "");
     fs.writeFileSync(path.join(scratch.repo, "dirty.txt"), "x");
     await assert.rejects(integrateWorktree(info, "cherry-pick", "dirty"), /must be clean/);
+  } finally {
+    scratch.cleanup();
+  }
+});
+
+const forwardSlashes = (value: string) => value.split(path.sep).join("/");
+const readText = (file: string) => fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+
+const editPermissionFailures = [
+  { mode: "denied", error: Object.assign(new Error("edit permission denied"), { type: "permission_denied" }) },
+  { mode: "rejected", error: Object.assign(new Error("edit permission rejected"), { type: "permission_rejected" }) },
+] as const;
+
+async function rejectsExactly(promise: Promise<unknown>, expected: Error, message: string) {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.equal(error, expected, message);
+    return true;
+  });
+}
+
+test("worktree creation requires edit permission on the source checkout", async () => {
+  const spawners = [
+    {
+      name: "subagent",
+      spawn: (tool: (name: string) => any, context: ReturnType<typeof toolContext>) =>
+        tool("subagent").execute({ agent: "general", description: "isolated", prompt: "Work.", isolation: "worktree", background: true }, context),
+    },
+    {
+      name: "subagent_batch",
+      spawn: (tool: (name: string) => any, context: ReturnType<typeof toolContext>) =>
+        tool("subagent_batch").execute(
+          {
+            tasks: [
+              { agent: "general", description: "first", prompt: "Work.", isolation: "worktree" },
+              { agent: "general", description: "second", prompt: "Work.", isolation: "worktree" },
+            ],
+          },
+          context,
+        ),
+    },
+  ];
+
+  for (const failure of editPermissionFailures) {
+    for (const { name, spawn } of spawners) {
+      resetState();
+      const scratch = scratchRepo();
+      try {
+        const fake = fakeContext();
+        fake.addSession({ id: "ses_parent", location: scratch.repo });
+        fake.setPermission((request) => {
+          if (request.action === "edit") throw failure.error;
+        });
+        const { tool, cleanup } = await setupPlugin(fake);
+        try {
+          await rejectsExactly(spawn(tool, toolContext("ses_parent")), failure.error, `${name} ${failure.mode}`);
+
+          assert.equal(fake.worktreeCreates.length, 0, `${name} ${failure.mode}: no worktree is created`);
+          assert.equal(fake.sessions.size, 1, `${name} ${failure.mode}: no child session is created`);
+          assert.equal(fake.prompts.length, 0, `${name} ${failure.mode}: no child is prompted`);
+          const edits = fake.permissionAssertions.filter((request) => request.action === "edit");
+          assert.equal(edits.length, 1, `${name} ${failure.mode}: edit permission is requested once`);
+          const edit = edits[0];
+          assert.deepEqual(edit.resources, ["."], `${name} ${failure.mode}: edit resource is the repository root`);
+          assert.deepEqual(edit.save, ["*"], `${name} ${failure.mode}: edit permission can be saved`);
+          assert.equal(edit.sessionID, "ses_parent");
+          assert.equal(edit.agent, "build");
+          assert.deepEqual(edit.source, { type: "tool", messageID: "msg_1", id: "call_1" });
+        } finally {
+          if (typeof cleanup === "function") await cleanup();
+        }
+      } finally {
+        scratch.cleanup();
+      }
+    }
+  }
+});
+
+test("mutating apply actions require edit permission on the source checkout", async () => {
+  for (const failure of editPermissionFailures) {
+    for (const action of ["patch", "cherry-pick", "merge"] as const) {
+      resetState();
+      const scratch = scratchRepo();
+      try {
+        const fake = fakeContext();
+        fake.addSession({ id: "ses_parent", location: scratch.repo });
+        const worktree = await describeWorktree(scratch.repo, scratch.addWorktree(`wt-${action}`), "project");
+        fs.appendFileSync(path.join(worktree.path, "a.txt"), "changed\n");
+        fs.mkdirSync(path.join(worktree.path, "src"));
+        fs.writeFileSync(path.join(worktree.path, "src", "secret.txt"), "secret\n");
+        fs.writeFileSync(path.join(worktree.path, "gone.txt"), "temporary\n");
+        git(worktree.path, "add", "gone.txt");
+        git(worktree.path, "commit", "-qm", "add gone");
+        git(worktree.path, "rm", "-q", "gone.txt");
+        git(worktree.path, "commit", "-qm", "remove gone");
+        const head = git(scratch.repo, "rev-parse", "HEAD");
+        state().records.set("ses_kid", record("ses_kid", { status: "completed", worktree }));
+        fake.setPermission((request) => {
+          if (request.action === "edit") throw failure.error;
+        });
+        const { tool, cleanup } = await setupPlugin(fake);
+        try {
+          await rejectsExactly(
+            tool("subagent_apply").execute({ sessionID: "ses_kid", action }, toolContext("ses_parent")),
+            failure.error,
+            `${action} ${failure.mode}`,
+          );
+
+          assert.equal(readText(path.join(scratch.repo, "a.txt")), "one\n", `${action} ${failure.mode}: source checkout content is unchanged`);
+          assert.equal(git(scratch.repo, "status", "--porcelain"), "", `${action} ${failure.mode}: source checkout has no changes`);
+          assert.equal(git(scratch.repo, "rev-parse", "HEAD"), head, `${action} ${failure.mode}: source checkout HEAD is unchanged`);
+          const edits = fake.permissionAssertions.filter((request) => request.action === "edit");
+          assert.equal(edits.length, 1, `${action} ${failure.mode}: edit permission is requested once`);
+          const edit = edits[0];
+          const expected = action === "patch" ? ["a.txt", "src/secret.txt"] : ["a.txt", "gone.txt", "src/secret.txt"];
+          assert.deepEqual(edit.resources, expected, `${action} ${failure.mode}: edit resources are the changed files`);
+          assert.deepEqual(edit.save, ["*"], `${action} ${failure.mode}: edit permission can be saved`);
+        } finally {
+          if (typeof cleanup === "function") await cleanup();
+        }
+      } finally {
+        scratch.cleanup();
+      }
+    }
+  }
+});
+
+test("apply waits for a pending edit approval and then patches the source checkout", async () => {
+  resetState();
+  const scratch = scratchRepo();
+  try {
+    const fake = fakeContext();
+    fake.addSession({ id: "ses_parent", location: scratch.repo });
+    const worktree = await describeWorktree(scratch.repo, scratch.addWorktree("wt-approval"), "project");
+    fs.appendFileSync(path.join(worktree.path, "a.txt"), "approved\n");
+    fs.mkdirSync(path.join(worktree.path, "src"));
+    fs.writeFileSync(path.join(worktree.path, "src", "secret.txt"), "secret\n");
+    state().records.set("ses_kid", record("ses_kid", { status: "completed", worktree }));
+    let release!: () => void;
+    const approval = new Promise<void>((resolve) => (release = resolve));
+    fake.setPermission(async (request) => {
+      if (request.action === "edit") await approval;
+    });
+    const { tool, cleanup } = await setupPlugin(fake);
+    try {
+      const pending = tool("subagent_apply").execute({ sessionID: "ses_kid", action: "patch" }, toolContext("ses_parent"));
+      await until(() => fake.permissionAssertions.some((request) => request.action === "edit"), "edit permission request");
+      assert.equal(readText(path.join(scratch.repo, "a.txt")), "one\n", "source checkout is unchanged while approval is pending");
+      assert.equal(git(scratch.repo, "status", "--porcelain"), "", "source checkout stays clean while approval is pending");
+
+      const edits = fake.permissionAssertions.filter((request) => request.action === "edit");
+      assert.equal(edits.length, 1);
+      assert.deepEqual(edits[0].save, ["*"]);
+      assert.deepEqual(edits[0].resources, ["a.txt", "src/secret.txt"]);
+
+      release();
+      const result = await pending;
+      assert.equal(result.metadata.changed, true);
+      assert.equal(readText(path.join(scratch.repo, "a.txt")), "one\napproved\n");
+      assert.equal(readText(path.join(scratch.repo, "src", "secret.txt")), "secret\n");
+    } finally {
+      release();
+      if (typeof cleanup === "function") await cleanup();
+    }
+  } finally {
+    scratch.cleanup();
+  }
+});
+
+test("inspect reports worktree changes without requesting edit permission", async () => {
+  resetState();
+  const scratch = scratchRepo();
+  try {
+    const fake = fakeContext();
+    fake.addSession({ id: "ses_parent", location: scratch.repo });
+    const worktree = await describeWorktree(scratch.repo, scratch.addWorktree("wt-inspect"), "project");
+    fs.appendFileSync(path.join(worktree.path, "a.txt"), "changed\n");
+    const content = readText(path.join(worktree.path, "a.txt"));
+    const status = git(worktree.path, "status", "--porcelain");
+    state().records.set("ses_kid", record("ses_kid", { status: "completed", worktree }));
+    const { tool, cleanup } = await setupPlugin(fake);
+    try {
+      const result = await tool("subagent_apply").execute({ sessionID: "ses_kid", action: "inspect" }, toolContext("ses_parent"));
+      assert.match(result.content, /1 changed file\(s\)/);
+      assert.match(result.content, /a\.txt/);
+      assert.deepEqual(result.metadata.files, ["a.txt"]);
+      assert.equal(fake.permissionAssertions.some((request) => request.action === "edit"), false, "inspect does not request edit permission");
+      assert.equal(readText(path.join(worktree.path, "a.txt")), content, "inspect leaves the worktree unchanged");
+      assert.equal(git(worktree.path, "status", "--porcelain"), status, "inspect leaves the worktree status unchanged");
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  } finally {
+    scratch.cleanup();
+  }
+});
+
+test("discard keeps the worktree and branch when edit permission fails", async () => {
+  resetState();
+  const scratch = scratchRepo();
+  try {
+    const fake = fakeContext();
+    fake.addSession({ id: "ses_parent", location: scratch.repo });
+    const worktree = await describeWorktree(scratch.repo, scratch.addWorktree("wt-discard"), "project");
+    state().records.set("ses_kid", record("ses_kid", { status: "completed", worktree }));
+    const error = Object.assign(new Error("discard denied"), { type: "permission_denied" });
+    fake.setPermission((request) => {
+      if (request.action === "edit") throw error;
+    });
+    const { tool, cleanup } = await setupPlugin(fake);
+    try {
+      await rejectsExactly(
+        tool("subagent_apply").execute({ sessionID: "ses_kid", action: "discard" }, toolContext("ses_parent")),
+        error,
+        "discard propagates the edit permission error",
+      );
+      const edits = fake.permissionAssertions.filter((request) => request.action === "edit");
+      assert.equal(edits.length, 1);
+      assert.deepEqual(edits[0].resources, [forwardSlashes(path.resolve(worktree.path))]);
+      assert.deepEqual(edits[0].save, ["*"]);
+      assert.equal(fs.existsSync(worktree.path), true, "the worktree directory still exists");
+      assert.ok(git(scratch.repo, "branch", "--list", worktree.branch).includes(worktree.branch), "the worktree branch still exists");
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
   } finally {
     scratch.cleanup();
   }
