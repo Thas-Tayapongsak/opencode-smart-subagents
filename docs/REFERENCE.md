@@ -30,7 +30,9 @@ The toolchain is pinned in [mise.toml](../mise.toml). Bun manages dependencies t
 - `mise exec -- bun install`: install locked dependencies into `node_modules`.
 - `mise exec -- bun run check`: typecheck with `tsc --noEmit -p tsconfig.json`.
 - `mise exec -- bun run test`: run `node --test test/*.test.ts`.
-- `mise exec -- bun run validate`: run `check`, then `test`, stopping if typechecking fails.
+- `mise exec -- bun run format`: format files with Prettier.
+- `mise exec -- bun run format:check`: check formatting with Prettier without writing changes.
+- `mise exec -- bun run validate`: run `format:check`, `check`, then `test`, stopping at the first failure.
 - `mise exec -- bun run compatibility:render`: regenerate the README compatibility status block between `<!-- compatibility:start -->` and `<!-- compatibility:end -->` from [compatibility.json](../compatibility.json). It exits nonzero when either marker is missing or repeated.
 - `mise exec -- bun run compatibility:check`: validate the registry values (including that a set `verifiedOpenCode` equals `verifiedPluginApi` and that `peerRange` equals `verifiedPluginApi`), check that `package.json` `peerDependencies["@opencode/plugin"]` and `devDependencies["@opencode/plugin"]` match the registry, and check that the README status block matches the rendered block.
 - `mise exec -- node scripts/compatibility.ts drift <latest-opencode> <latest-plugin>`: compare the latest stable OpenCode and `@opencode/plugin` versions with their verified versions by major and minor only. It exits 0 when both are up to date, 1 when either needs verification (including an unverified `null` `verifiedOpenCode`), and 2 for an invalid version, wrong number of arguments, mismatched latest major/minor versions, or an invalid registry.
@@ -43,7 +45,7 @@ The validation workflow [.github/workflows/ci.yml](../.github/workflows/ci.yml) 
 Pushing to `main` or opening a pull request runs CI on `ubuntu-latest` in [.github/workflows/ci.yml](../.github/workflows/ci.yml). The workflow uses `jdx/mise-action` with caching and runs these commands:
 
 - `mise exec --locked -- bun install --frozen-lockfile --ignore-scripts`: `--locked` makes `mise` require the tool versions recorded in [mise.lock](../mise.lock), `--frozen-lockfile` makes Bun fail if [bun.lock](../bun.lock) would change, and `--ignore-scripts` skips package install scripts.
-- `mise exec --locked -- bun run validate`: `--locked` applies to `mise`; the script runs typechecking and then tests.
+- `mise exec --locked -- bun run validate`: `--locked` applies to `mise`; the script runs formatting checks, typechecking, and then tests.
 - `mise exec --locked -- bun run pack:inspect`: `--locked` applies to `mise`; the script checks the package payload without creating a tarball.
 
 The [OpenCode compatibility workflow](../.github/workflows/opencode-compatibility.yml) is run manually with `workflow_dispatch`. Its concurrency group prevents overlapping runs. It has only `contents: read` and `issues: write` permissions. It resolves the latest stable OpenCode version with `mise latest opencode`, then resolves the matching `@opencode/plugin` version for that OpenCode version with `mise exec --locked -- npm view "@opencode/plugin@<opencode>" version` and fails unless the returned version equals the OpenCode version. It validates both version formats. Then it runs `scripts/compatibility.ts drift` with `mise exec --locked -- node` and both latest versions and does not run OpenCode or live tests. The drift script rejects latest OpenCode and `@opencode/plugin` inputs whose major or minor versions differ.
@@ -54,7 +56,7 @@ There is no release or npm publish workflow. OpenCode loads the local checkout d
 
 ## Validation and tests
 
-`mise exec -- bun run validate` runs `check` and then `test`, stopping if typechecking fails (see [Commands](#commands)). The test command runs `node --test test/*.test.ts`. To run one test file, use:
+`mise exec -- bun run validate` runs `format:check`, `check`, and then `test`, stopping at the first failure (see [Commands](#commands)). The test command runs `node --test test/*.test.ts`. To run one test file, use:
 
 ```sh
 mise exec -- node --test test/plugin.test.ts

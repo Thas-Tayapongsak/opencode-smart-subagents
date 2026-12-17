@@ -51,7 +51,7 @@ Run validation before every commit as required by the [validation gate](../AGENT
 
 - `mise exec -- bun run check` runs the typecheck. Fix the first reported TypeScript error, then run the command again.
 - `mise exec -- bun run test` runs the test suite. To rerun one file while fixing a failure, use `mise exec -- node --test test/plugin.test.ts`.
-- `mise exec -- bun run validate` runs `check` and then `test`. When validate prints test output, typechecking passed; when it stops before the tests, fix the typecheck failure first.
+- `mise exec -- bun run validate` runs `format:check`, `check`, and then `test`. When validate prints test output, formatting and typechecking passed; when it stops before the tests, fix the reported failure first.
 
 The test suite layout and fake-context rules are in [REFERENCE.md](REFERENCE.md#validation-and-tests).
 

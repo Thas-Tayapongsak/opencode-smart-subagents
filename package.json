@@ -36,8 +36,10 @@
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",
+    "format": "prettier --write \"**/*.ts\"",
+    "format:check": "prettier --check \"**/*.ts\"",
     "test": "node --test test/*.test.ts",
-    "validate": "bun run check && bun run test",
+    "validate": "bun run format:check && bun run check && bun run test",
     "compatibility:render": "node scripts/compatibility.ts render",
     "compatibility:check": "node scripts/compatibility.ts check",
     "pack:inspect": "npm pack --dry-run --ignore-scripts"
@@ -53,6 +55,7 @@
   "devDependencies": {
     "@opencode/plugin": "2.0.29",
     "@types/node": "^26.6.4",
+    "prettier": "^3.10.3",
     "typescript": "^7.0.2"
   }
 }
