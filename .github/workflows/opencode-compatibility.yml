@@ -21,27 +21,41 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5
         with:
           cache: true
-      - name: Resolve latest stable OpenCode version
+      - name: Resolve latest stable OpenCode and matching @opencode/plugin version
         id: latest
         shell: bash
         run: |
           set -euo pipefail
-          version="$(mise latest opencode | tr -d '[:space:]')"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Unexpected OpenCode version from mise latest opencode: $version"
+          opencode="$(mise latest opencode | tr -d '[:space:]')"
+          if [[ ! "$opencode" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected OpenCode version from mise latest opencode: $opencode"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if ! plugin="$(mise exec --locked -- npm view "@opencode/plugin@${opencode}" version | tr -d '[:space:]')"; then
+            echo "::error::No matching @opencode/plugin release for OpenCode ${opencode}"
+            exit 1
+          fi
+          if [[ ! "$plugin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected @opencode/plugin version for OpenCode ${opencode}: $plugin"
+            exit 1
+          fi
+          if [[ "$plugin" != "$opencode" ]]; then
+            echo "::error::No matching @opencode/plugin release for OpenCode ${opencode}: npm returned ${plugin}"
+            exit 1
+          fi
+          echo "opencode=$opencode" >> "$GITHUB_OUTPUT"
+          echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
       - name: Check compatibility drift
         id: drift
         shell: bash
         env:
-          LATEST_OPENCODE: ${{ steps.latest.outputs.version }}
+          LATEST_OPENCODE: ${{ steps.latest.outputs.opencode }}
+          LATEST_PLUGIN: ${{ steps.latest.outputs.plugin }}
         run: |
           set -uo pipefail
           output=""
           status=0
-          output="$(mise exec --locked -- node scripts/compatibility.ts drift "$LATEST_OPENCODE")" || status=$?
+          output="$(mise exec --locked -- node scripts/compatibility.ts drift "$LATEST_OPENCODE" "$LATEST_PLUGIN")" || status=$?
           printf '%s\n' "$output"
           {
             echo "status=$status"
@@ -53,32 +67,65 @@ jobs:
             echo "::error::Compatibility drift check failed with exit code $status"
             exit "$status"
           fi
+      - name: Read verified compatibility versions
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "verified_opencode=$(jq -r '.verifiedOpenCode // "none"' compatibility.json)"
+            echo "verified_plugin=$(jq -r '.verifiedPluginApi' compatibility.json)"
+            echo "peer_range=$(jq -r '.peerRange' compatibility.json)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Find open compatibility issues
+        id: issues
+        if: steps.drift.outputs.status == '0' || steps.drift.outputs.status == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker='<!-- opencode-drift -->'
+          numbers="$(
+            gh issue list --repo "$GITHUB_REPOSITORY" --label compatibility --state open --limit 100 --json number,body,author \
+              | jq -r --arg marker "$marker" '.[] | select(.author.login == "app/github-actions" and ((.body // "") | contains($marker))) | .number'
+          )"
+          existing="${numbers%%$'\n'*}"
+          {
+            echo "existing=$existing"
+            echo "numbers<<__OPENCODE_DRIFT_ISSUES__"
+            printf '%s\n' "$numbers"
+            echo "__OPENCODE_DRIFT_ISSUES__"
+          } >> "$GITHUB_OUTPUT"
       - name: Report compatibility drift
         if: steps.drift.outputs.status == '1'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          LATEST_OPENCODE: ${{ steps.latest.outputs.version }}
+          LATEST_OPENCODE: ${{ steps.latest.outputs.opencode }}
+          LATEST_PLUGIN: ${{ steps.latest.outputs.plugin }}
+          VERIFIED_OPENCODE: ${{ steps.registry.outputs.verified_opencode }}
+          VERIFIED_PLUGIN: ${{ steps.registry.outputs.verified_plugin }}
+          PEER_RANGE: ${{ steps.registry.outputs.peer_range }}
+          EXISTING_ISSUE: ${{ steps.issues.outputs.existing }}
           DRIFT_SUMMARY: ${{ steps.drift.outputs.summary }}
         run: |
           set -euo pipefail
-          verified_opencode="$(jq -r '.verifiedOpenCode // "none"' compatibility.json)"
-          verified_plugin="$(jq -r '.verifiedPluginApi' compatibility.json)"
-          peer_range="$(jq -r '.peerRange' compatibility.json)"
           marker='<!-- opencode-drift -->'
-          title="OpenCode compatibility: verify OpenCode ${LATEST_OPENCODE}"
+          title="OpenCode compatibility: verify OpenCode ${LATEST_OPENCODE} and @opencode/plugin ${LATEST_PLUGIN}"
 
           {
             echo "## OpenCode compatibility drift"
             echo ""
-            echo "Verification is needed for OpenCode \`${LATEST_OPENCODE}\`."
+            echo "Verification is needed for the latest releases: OpenCode \`${LATEST_OPENCODE}\` and \`@opencode/plugin\` \`${LATEST_PLUGIN}\`."
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| Latest stable OpenCode | \`${LATEST_OPENCODE}\` |"
-            echo "| Verified OpenCode runtime | \`${verified_opencode}\` |"
-            echo "| Verified \`@opencode/plugin\` | \`${verified_plugin}\` |"
-            echo "| Peer range | \`${peer_range}\` |"
+            echo "| Latest stable \`@opencode/plugin\` | \`${LATEST_PLUGIN}\` |"
+            echo "| Verified OpenCode runtime | \`${VERIFIED_OPENCODE}\` |"
+            echo "| Verified \`@opencode/plugin\` | \`${VERIFIED_PLUGIN}\` |"
+            echo "| Peer range | \`${PEER_RANGE}\` |"
             echo ""
             echo "Drift check output:"
             echo '```'
@@ -89,24 +136,21 @@ jobs:
           cat > issue-body.md <<EOF
           ${marker}
 
-          The latest stable OpenCode release is \`${LATEST_OPENCODE}\`.
+          The latest stable OpenCode release is \`${LATEST_OPENCODE}\` and the latest stable \`@opencode/plugin\` release is \`${LATEST_PLUGIN}\`.
 
           - Latest stable OpenCode version: \`${LATEST_OPENCODE}\`
-          - Verified OpenCode runtime: \`${verified_opencode}\`
-          - Verified \`@opencode/plugin\` version: \`${verified_plugin}\`
-          - Supported \`@opencode/plugin\` peer range: \`${peer_range}\`
+          - Latest stable \`@opencode/plugin\` version: \`${LATEST_PLUGIN}\`
+          - Verified OpenCode runtime: \`${VERIFIED_OPENCODE}\`
+          - Verified \`@opencode/plugin\` version: \`${VERIFIED_PLUGIN}\`
+          - Supported \`@opencode/plugin\` peer range: \`${PEER_RANGE}\`
 
-          Follow the [OpenCode upgrade procedure](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/DEVELOPMENT.md#upgrading-opencode) and recheck the [OpenCode upgrade checklist](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/REFERENCE.md#opencode-upgrade-checklist) before updating \`compatibility.json\`.
+          Compatibility verification covers matching versions of both OpenCode and \`@opencode/plugin\`. Follow the [OpenCode upgrade procedure](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/DEVELOPMENT.md#upgrading-opencode) and recheck the [OpenCode upgrade checklist](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/REFERENCE.md#opencode-upgrade-checklist) before updating \`compatibility.json\`.
 
           This issue was generated by the OpenCode compatibility workflow.
           EOF
 
-          existing="$(
-            gh issue list --repo "$GITHUB_REPOSITORY" --label compatibility --state open --limit 100 --json number,body,author \
-              | jq -r --arg marker "$marker" 'map(select(.author.login == "app/github-actions" and ((.body // "") | contains($marker))) | .number) | first // empty'
-          )"
-          if [[ -n "$existing" ]]; then
-            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.md
+          if [[ -n "$EXISTING_ISSUE" ]]; then
+            gh issue edit "$EXISTING_ISSUE" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.md
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.md --label compatibility
           fi
@@ -115,16 +159,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          LATEST_OPENCODE: ${{ steps.latest.outputs.version }}
+          LATEST_OPENCODE: ${{ steps.latest.outputs.opencode }}
+          LATEST_PLUGIN: ${{ steps.latest.outputs.plugin }}
+          VERIFIED_OPENCODE: ${{ steps.registry.outputs.verified_opencode }}
+          VERIFIED_PLUGIN: ${{ steps.registry.outputs.verified_plugin }}
+          ISSUE_NUMBERS: ${{ steps.issues.outputs.numbers }}
           DRIFT_SUMMARY: ${{ steps.drift.outputs.summary }}
         run: |
           set -euo pipefail
-          verified_opencode="$(jq -r '.verifiedOpenCode // "none"' compatibility.json)"
-          marker='<!-- opencode-drift -->'
           {
             echo "## OpenCode compatibility verified"
             echo ""
-            echo "Latest stable OpenCode \`${LATEST_OPENCODE}\` matches the verified OpenCode runtime \`${verified_opencode}\` in \`compatibility.json\`."
+            echo "Latest stable OpenCode \`${LATEST_OPENCODE}\` matches the verified OpenCode runtime \`${VERIFIED_OPENCODE}\` and latest stable \`@opencode/plugin\` \`${LATEST_PLUGIN}\` matches the verified \`@opencode/plugin\` \`${VERIFIED_PLUGIN}\` in \`compatibility.json\`."
             echo ""
             echo "Drift check output:"
             echo '```'
@@ -132,20 +178,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          numbers="$(
-            gh issue list --repo "$GITHUB_REPOSITORY" --label compatibility --state open --limit 100 --json number,body,author \
-              | jq -r --arg marker "$marker" '.[] | select(.author.login == "app/github-actions" and ((.body // "") | contains($marker))) | .number'
-          )"
-          if [[ -n "$numbers" ]]; then
+          if [[ -n "$ISSUE_NUMBERS" ]]; then
             while IFS= read -r number; do
               [[ -n "$number" ]] || continue
-              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "OpenCode ${LATEST_OPENCODE} matches the verified OpenCode runtime ${verified_opencode} in compatibility.json by major and minor version. Closing this workflow-generated compatibility issue."
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "OpenCode ${LATEST_OPENCODE} and @opencode/plugin ${LATEST_PLUGIN} match the verified versions OpenCode ${VERIFIED_OPENCODE} and @opencode/plugin ${VERIFIED_PLUGIN} in compatibility.json by major and minor version. Closing this workflow-generated compatibility issue."
               gh issue close "$number" --repo "$GITHUB_REPOSITORY"
-            done <<< "$numbers"
+            done <<< "$ISSUE_NUMBERS"
           fi
       - name: Fail on compatibility drift
         if: steps.drift.outputs.status == '1'
         shell: bash
         run: |
-          echo "Compatibility verification is needed for the latest OpenCode release."
+          echo "Compatibility verification is needed for the latest OpenCode or @opencode/plugin release."
           exit 1

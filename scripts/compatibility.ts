@@ -109,17 +109,42 @@ export function checkRepositoryFiles(files: RepositoryFiles): string[] {
 }
 
 interface DriftReport {
-  verified: string | null;
-  latest: string;
+  verifiedOpenCode: string | null;
+  latestOpenCode: string;
+  verifiedPlugin: string;
+  latestPlugin: string;
   needsVerification: boolean;
 }
 
-/** Compares a supplied latest stable OpenCode version with the verified version by major and minor only. */
-export function evaluateDrift(latest: string, verified: string | null): DriftReport {
-  if (parseStableVersion(latest) === undefined) {
-    throw new Error(`Invalid latest OpenCode version "${latest}": expected a bare stable version such as 2.5.1`);
+function requireLatestVersion(version: string, product: "OpenCode" | "@opencode/plugin") {
+  const parts = parseStableVersion(version);
+  if (parts === undefined) {
+    throw new Error(`Invalid latest ${product} version "${version}": expected a bare stable version such as 2.5.1`);
   }
-  return { verified, latest, needsVerification: needsVerification(latest, verified) };
+  return parts;
+}
+
+/** Compares supplied latest stable OpenCode and @opencode/plugin versions with the verified versions by major and minor only. */
+export function evaluateDrift(
+  latestOpenCode: string,
+  latestPlugin: string,
+  verifiedOpenCode: string | null,
+  verifiedPlugin: string,
+): DriftReport {
+  const openCodeParts = requireLatestVersion(latestOpenCode, "OpenCode");
+  const pluginParts = requireLatestVersion(latestPlugin, "@opencode/plugin");
+  if (openCodeParts.major !== pluginParts.major || openCodeParts.minor !== pluginParts.minor) {
+    throw new Error(
+      `Latest OpenCode version "${latestOpenCode}" and latest @opencode/plugin version "${latestPlugin}" must share major and minor: the @opencode/plugin version must match the latest OpenCode release`,
+    );
+  }
+  return {
+    verifiedOpenCode,
+    latestOpenCode,
+    verifiedPlugin,
+    latestPlugin,
+    needsVerification: needsVerification(latestOpenCode, verifiedOpenCode) || needsVerification(latestPlugin, verifiedPlugin),
+  };
 }
 
 function readJson(file: string): unknown {
@@ -170,16 +195,14 @@ function runCheck(): number {
   return 0;
 }
 
-function runDrift(latest: string | undefined): number {
-  if (latest === undefined) {
-    console.error("usage: node scripts/compatibility.ts drift <latest-version>");
-    return 2;
-  }
+function runDrift(latestOpenCode: string, latestPlugin: string): number {
   try {
     const registry = loadRegistry();
-    const report = evaluateDrift(latest, registry.verifiedOpenCode);
-    console.log(`Verified OpenCode runtime: ${report.verified ?? "none"}`);
-    console.log(`Latest stable OpenCode: ${report.latest}`);
+    const report = evaluateDrift(latestOpenCode, latestPlugin, registry.verifiedOpenCode, registry.verifiedPluginApi);
+    console.log(`Verified OpenCode runtime: ${report.verifiedOpenCode ?? "none"}`);
+    console.log(`Latest stable OpenCode: ${report.latestOpenCode}`);
+    console.log(`Verified @opencode/plugin: ${report.verifiedPlugin}`);
+    console.log(`Latest stable @opencode/plugin: ${report.latestPlugin}`);
     console.log(report.needsVerification ? "Compatibility verification is needed." : "No compatibility verification is needed.");
     return report.needsVerification ? 1 : 0;
   } catch (error) {
@@ -206,13 +229,13 @@ function main(argv: string[]): number {
       return runCheck();
     }
     if (command === "drift") {
-      if (args.length > 1) {
-        console.error("usage: node scripts/compatibility.ts drift <latest-version>");
+      if (args.length !== 2) {
+        console.error("usage: node scripts/compatibility.ts drift <latest-opencode> <latest-plugin>");
         return 2;
       }
-      return runDrift(args[0]);
+      return runDrift(args[0]!, args[1]!);
     }
-    console.error("usage: node scripts/compatibility.ts <render|check|drift <latest-version>>");
+    console.error("usage: node scripts/compatibility.ts <render|check|drift <latest-opencode> <latest-plugin>>");
     return 2;
   } catch (error) {
     console.error(message(error));

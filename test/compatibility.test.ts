@@ -41,15 +41,40 @@ function runCli(fixture: string, args: string[], cwd = fixture) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-test("drift compares only major and minor and treats an unverified runtime as drift", () => {
-  assert.equal(evaluateDrift("3.0.0", "2.5.1").needsVerification, true, "major drift");
-  assert.equal(evaluateDrift("2.6.0", "2.5.1").needsVerification, true, "minor drift");
-  assert.equal(evaluateDrift("2.5.9", "2.5.1").needsVerification, false, "patch-only change");
-  assert.equal(evaluateDrift("2.5.1", "2.5.1").needsVerification, false);
-  assert.equal(evaluateDrift("2.5.1", null).needsVerification, true, "unverified state");
+test("evaluateDrift compares both products by major and minor and rejects skewed or invalid latest versions", () => {
+  const cases = [
+    { name: "matching versions", latestOpenCode: "2.5.1", latestPlugin: "2.5.1", verifiedOpenCode: "2.5.1", verifiedPlugin: "2.5.1", expected: false },
+    { name: "patch-only changes", latestOpenCode: "2.5.9", latestPlugin: "2.5.8", verifiedOpenCode: "2.5.1", verifiedPlugin: "2.5.1", expected: false },
+    { name: "plugin minor drift", latestOpenCode: "2.5.1", latestPlugin: "2.5.1", verifiedOpenCode: "2.5.1", verifiedPlugin: "2.4.1", expected: true },
+    { name: "OpenCode minor drift", latestOpenCode: "2.5.1", latestPlugin: "2.5.1", verifiedOpenCode: "2.4.1", verifiedPlugin: "2.5.1", expected: true },
+    { name: "paired latest major drift", latestOpenCode: "3.0.0", latestPlugin: "3.0.0", verifiedOpenCode: "2.5.1", verifiedPlugin: "2.5.1", expected: true },
+    { name: "paired latest minor drift", latestOpenCode: "2.6.0", latestPlugin: "2.6.0", verifiedOpenCode: "2.5.1", verifiedPlugin: "2.5.1", expected: true },
+    { name: "unverified OpenCode runtime", latestOpenCode: "2.5.1", latestPlugin: "2.5.1", verifiedOpenCode: null, verifiedPlugin: "2.5.1", expected: true },
+  ];
+  for (const row of cases) {
+    assert.equal(
+      evaluateDrift(row.latestOpenCode, row.latestPlugin, row.verifiedOpenCode, row.verifiedPlugin).needsVerification,
+      row.expected,
+      row.name,
+    );
+  }
+
+  for (const row of [
+    { name: "latest minor mismatch", latestOpenCode: "2.6.0", latestPlugin: "2.5.1" },
+    { name: "latest major mismatch", latestOpenCode: "2.6.0", latestPlugin: "3.0.0" },
+    { name: "reversed latest minor mismatch", latestOpenCode: "2.5.1", latestPlugin: "2.6.0" },
+  ]) {
+    assert.throws(
+      () => evaluateDrift(row.latestOpenCode, row.latestPlugin, "2.5.1", "2.5.1"),
+      /must share major and minor/,
+      row.name,
+    );
+  }
+
   for (const bad of ["", "v2.5.1", "2.5", "2.5.1-beta.1", "2.5.1 ", "latest", "2.5.1.0"]) {
     assert.equal(parseStableVersion(bad), undefined, bad);
-    assert.throws(() => evaluateDrift(bad, "2.5.1"), /Invalid latest OpenCode version/, bad);
+    assert.throws(() => evaluateDrift(bad, "2.5.1", "2.5.1", "2.5.1"), /Invalid latest OpenCode version/, bad);
+    assert.throws(() => evaluateDrift("2.5.1", bad, "2.5.1", "2.5.1"), /Invalid latest @opencode\/plugin version/, bad);
   }
 });
 
@@ -64,9 +89,9 @@ test("renderCompatibilityBlock reports unverified and verified states", () => {
   assert.doesNotMatch(unverified, /Other major and minor OpenCode releases/);
   assert.match(unverified, /\[Compatibility\]\(#compatibility\)/);
 
-  const verified = renderCompatibilityBlock({ ...registry, verifiedOpenCode: "2.5.1" });
+  const verified = renderCompatibilityBlock({ verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.5.1" });
   assert.match(verified, /OpenCode 2\.5\.1 is verified/);
-  assert.match(verified, /`@opencode\/plugin` 2\.0\.29/);
+  assert.match(verified, /`@opencode\/plugin` 2\.5\.1/);
   assert.match(verified, /Other major and minor OpenCode releases are unverified/);
   assert.doesNotMatch(verified, /All OpenCode releases are unverified/);
   assert.match(verified, /\[Compatibility\]\(#compatibility\)/);
@@ -108,32 +133,41 @@ test("CLI check and render handle CRLF README files and render preserves line en
   }
 });
 
-test("CLI drift exit codes are independent of working directory", () => {
-  const registry = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.0.29", peerRange: "2.0.29", verifiedAt: "2026-12-17" };
+test("CLI drift reports matching and drifting latest versions and rejects invalid invocations", () => {
+  const registry = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.5.1", peerRange: "2.5.1", verifiedAt: "2026-12-17" };
   const fixture = writeCliFixture({ registry, readme: renderCompatibilityBlock(registry) });
   const cwd = path.join(fixture, "elsewhere");
   fs.mkdirSync(cwd);
   try {
-    const matching = runCli(fixture, ["drift", "2.5.9"], cwd);
+    const matching = runCli(fixture, ["drift", "2.5.9", "2.5.9"], cwd);
     assert.equal(matching.status, 0, matching.stderr);
     assert.match(matching.stdout, /Verified OpenCode runtime: 2\.5\.1/);
     assert.match(matching.stdout, /Latest stable OpenCode: 2\.5\.9/);
+    assert.match(matching.stdout, /Verified @opencode\/plugin: 2\.5\.1/);
+    assert.match(matching.stdout, /Latest stable @opencode\/plugin: 2\.5\.9/);
+    assert.match(matching.stdout, /No compatibility verification is needed/);
 
-    const drift = runCli(fixture, ["drift", "2.6.0"], cwd);
+    const drift = runCli(fixture, ["drift", "2.6.0", "2.6.0"], cwd);
     assert.equal(drift.status, 1, drift.stderr);
+    assert.match(drift.stdout, /Latest stable OpenCode: 2\.6\.0/);
+    assert.match(drift.stdout, /Latest stable @opencode\/plugin: 2\.6\.0/);
     assert.match(drift.stdout, /Compatibility verification is needed/);
 
-    const invalid = runCli(fixture, ["drift", "v2.5.1"], cwd);
+    const wrongArgs = runCli(fixture, ["drift", "2.5.1"], cwd);
+    assert.equal(wrongArgs.status, 2);
+    assert.match(wrongArgs.stderr, /usage: node scripts\/compatibility\.ts drift <latest-opencode> <latest-plugin>/);
+
+    const invalid = runCli(fixture, ["drift", "v2.5.1", "2.5.1"], cwd);
     assert.equal(invalid.status, 2);
     assert.match(invalid.stderr, /Invalid latest OpenCode version/);
 
     fs.writeFileSync(path.join(fixture, "compatibility.json"), `${JSON.stringify({ ...registry, verifiedOpenCode: null, verifiedAt: null })}\n`);
-    const unverified = runCli(fixture, ["drift", "2.5.1"], cwd);
+    const unverified = runCli(fixture, ["drift", "2.5.1", "2.5.1"], cwd);
     assert.equal(unverified.status, 1, unverified.stderr);
     assert.match(unverified.stdout, /Verified OpenCode runtime: none/);
 
     fs.writeFileSync(path.join(fixture, "compatibility.json"), `${JSON.stringify({ ...registry, verifiedOpenCode: "local", verifiedAt: null })}\n`);
-    const badRegistry = runCli(fixture, ["drift", "2.5.1"], cwd);
+    const badRegistry = runCli(fixture, ["drift", "2.5.1", "2.5.1"], cwd);
     assert.equal(badRegistry.status, 2);
     assert.match(badRegistry.stderr, /verifiedOpenCode/);
   } finally {
@@ -172,9 +206,33 @@ test("repository compatibility files are consistent and mismatches are reported"
   assert.ok(missingMarkers.some((failure) => /exactly once/.test(failure)));
 });
 
+test("validateRegistry requires matching verifiedOpenCode, verifiedPluginApi, and peerRange versions", () => {
+  const verified = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.5.1", peerRange: "2.5.1", verifiedAt: "2026-12-17" };
+  assert.deepEqual(validateRegistry(verified), []);
+  assert.deepEqual(validateRegistry({ verifiedOpenCode: null, verifiedPluginApi: "2.0.29", peerRange: "2.0.29", verifiedAt: null }), []);
+  assert.ok(
+    validateRegistry({ ...verified, verifiedPluginApi: "2.0.29", peerRange: "2.0.29" }).some((error) => /verifiedOpenCode.*verifiedPluginApi/.test(error)),
+    "verifiedOpenCode must equal verifiedPluginApi when major and minor differ",
+  );
+  assert.ok(
+    validateRegistry({ ...verified, verifiedPluginApi: "2.5.2", peerRange: "2.5.2" }).some((error) => /verifiedOpenCode.*verifiedPluginApi/.test(error)),
+    "verifiedOpenCode must equal verifiedPluginApi when the patch differs",
+  );
+  assert.ok(
+    validateRegistry({ ...verified, peerRange: "2.0.29" }).some((error) => /peerRange.*verifiedPluginApi/.test(error)),
+    "peerRange must equal verifiedPluginApi",
+  );
+  assert.ok(
+    validateRegistry({ verifiedOpenCode: null, verifiedPluginApi: "2.0.29", peerRange: "2.0.30", verifiedAt: null }).some((error) =>
+      /peerRange.*verifiedPluginApi/.test(error),
+    ),
+    "peerRange must equal verifiedPluginApi without a verified runtime",
+  );
+});
+
 test("validateRegistry requires a valid date once a runtime is verified", () => {
   const registry = readJson("compatibility.json");
-  const verified = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.0.29", peerRange: "2.0.29", verifiedAt: "2026-12-17" };
+  const verified = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.5.1", peerRange: "2.5.1", verifiedAt: "2026-12-17" };
   assert.deepEqual(validateRegistry(registry), []);
   assert.deepEqual(validateRegistry(verified), []);
   assert.deepEqual(validateRegistry({ ...verified, verifiedAt: "2000-02-29" }), [], "400-year leap day");
@@ -207,7 +265,7 @@ test("validateRegistry requires a valid date once a runtime is verified", () => 
 test("readCompatibilityRegistry rejects semantically malformed registries", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-subagents-registry-"));
   const file = path.join(dir, "compatibility.json");
-  const valid = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.0.29", peerRange: "2.0.29", verifiedAt: "2026-12-17" };
+  const valid = { verifiedOpenCode: "2.5.1", verifiedPluginApi: "2.5.1", peerRange: "2.5.1", verifiedAt: "2026-12-17" };
   try {
     fs.writeFileSync(file, JSON.stringify(valid));
     assert.deepEqual(readCompatibilityRegistry(file), valid);
@@ -217,6 +275,9 @@ test("readCompatibilityRegistry rejects semantically malformed registries", () =
       { ...valid, verifiedOpenCode: null, verifiedAt: "2026-12-17" },
       { ...valid, verifiedAt: "2026-02-30" },
       { ...valid, verifiedPluginApi: "latest" },
+      { ...valid, verifiedPluginApi: "2.0.29", peerRange: "2.0.29" },
+      { ...valid, peerRange: "2.0.29" },
+      { ...valid, verifiedOpenCode: null, verifiedAt: null, peerRange: "2.0.30" },
     ]) {
       fs.writeFileSync(file, JSON.stringify(registry));
       assert.throws(() => readCompatibilityRegistry(file), /compatibility\.json/);

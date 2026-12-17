@@ -45,11 +45,21 @@ export function validateRegistry(value: unknown): string[] {
   if (!isStable(value.peerRange)) {
     errors.push('compatibility.json "peerRange" must be a stable version such as "2.0.29"');
   }
+  if (isStable(value.verifiedPluginApi) && isStable(value.peerRange) && value.peerRange !== value.verifiedPluginApi) {
+    errors.push(
+      `compatibility.json "peerRange" is "${value.peerRange}" but "verifiedPluginApi" is "${value.verifiedPluginApi}": they must be the same version`,
+    );
+  }
   if (value.verifiedOpenCode === null) {
     if (value.verifiedAt !== null) {
       errors.push('compatibility.json "verifiedAt" must be null when "verifiedOpenCode" is null');
     }
   } else if (isStable(value.verifiedOpenCode)) {
+    if (value.verifiedOpenCode !== value.verifiedPluginApi) {
+      errors.push(
+        `compatibility.json "verifiedOpenCode" is "${value.verifiedOpenCode}" but "verifiedPluginApi" is "${String(value.verifiedPluginApi)}": they must be the same version because OpenCode and @opencode/plugin share release version numbers`,
+      );
+    }
     if (typeof value.verifiedAt !== "string" || !isValidDate(value.verifiedAt)) {
       errors.push('compatibility.json "verifiedAt" must be a valid YYYY-MM-DD date when "verifiedOpenCode" is set');
     }

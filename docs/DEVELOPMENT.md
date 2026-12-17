@@ -95,12 +95,12 @@ Afterward, stop the test server, delete the test root, and remove any worktrees 
 
 ## Upgrading OpenCode
 
-1. Raise `@opencode/plugin` in `devDependencies` and the exact peer range in `peerDependencies` in [package.json](../package.json). Update [compatibility.json](../compatibility.json) with the verified OpenCode runtime version, `@opencode/plugin` version, exact peer range, and `YYYY-MM-DD` verification date.
+1. Follow the [compatibility contract](REFERENCE.md#compatibility-contract) when raising versions: update `devDependencies` and `peerDependencies` in [package.json](../package.json) and `verifiedOpenCode`, `verifiedPluginApi`, `peerRange`, and `verifiedAt` in [compatibility.json](../compatibility.json).
 2. Run `mise exec -- bun install` (see [REFERENCE.md](REFERENCE.md#commands)). Then run `mise exec -- bun run compatibility:render` to regenerate the compatibility status block in [README.md](../README.md#compatibility). Complete these updates before validation. The test suite checks that both `package.json` dependencies and the README block match [compatibility.json](../compatibility.json).
 3. Recheck every item in [REFERENCE.md](REFERENCE.md#opencode-upgrade-checklist).
 4. Run validation and the live test above.
 5. Update the [compatibility contract](REFERENCE.md#compatibility-contract), the verified compatibility notes in [README.md](../README.md#compatibility), and any other document named by the triggers in [Documentation ownership](#documentation-ownership).
-6. Close the matching compatibility issue after verification. When the latest stable OpenCode release needs verification, the manual [OpenCode compatibility workflow](../.github/workflows/opencode-compatibility.yml) creates or updates a bot-authored issue. That issue is labeled `compatibility` and contains the `<!-- opencode-drift -->` marker. Close that workflow-generated issue once the new version is verified.
+6. Close the matching compatibility issue after verification. The manual [OpenCode compatibility workflow](../.github/workflows/opencode-compatibility.yml) resolves the latest stable OpenCode version and matching `@opencode/plugin` version and checks drift against the verified versions. When verification is needed, it creates or updates a bot-authored issue. That issue is labeled `compatibility` and contains the `<!-- opencode-drift -->` marker. Close that workflow-generated issue once the latest OpenCode and matching `@opencode/plugin` versions are verified.
 
 Type checking does not cover session internals, event names, report metadata, or worktree behavior.
 
