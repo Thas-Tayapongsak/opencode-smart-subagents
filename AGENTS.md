@@ -35,6 +35,10 @@ Run `mise exec -- bun run validate` before every commit. The full command list a
 - Restart the OpenCode service to load code or configuration changes only with the user's approval.
 - Ask before secrets, dependency or environment changes, or destructive Git commands; proceed only after explicit approval.
 
+## Issue reports
+
+- When opening an issue through the CLI or API, follow [.github/ISSUE_TEMPLATE/bug.yml](.github/ISSUE_TEMPLATE/bug.yml): state the problem, reproduction, and expected behavior, and leave implementation details for the closing commit.
+
 ## Commit format
 
 - Write every commit subject as `<type>(scope): <short-description>`.

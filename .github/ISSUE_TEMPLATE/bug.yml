@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a defect in the plugin.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe what happens and how it affects your use of the plugin.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the minimal steps, configuration, or tool calls that trigger the problem. Include errors or logs when available.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe what should happen instead.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (optional)
+      description: OpenCode version, plugin version or commit, and operating system.
+      placeholder: "OpenCode 2.5.1, plugin commit, Windows 11"
