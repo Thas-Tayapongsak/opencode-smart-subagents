@@ -28,17 +28,17 @@ A background tool call sends the first prompt and starts a watcher. The watcher 
 
 A child waiting after `ask_parent` ends its turn without a report, because the question already reached the parent. The next message to the child sets it back to `running` and starts a new watcher.
 
-A foreground `subagent` call waits for the child directly and returns the report as its tool result. Watchers and `ask_parent` skip foreground children. If the child asks a question, the call returns the question and the child continues as a background child.
+A foreground `subagent` call waits for the child directly and returns the report as its tool result. Watchers and `ask_parent` skip foreground children. If the child asks a question, the call returns the question and the child waits as a background child.
 
-Any run of a known child that the plugin did not start, such as a user typing into the child session, starts a watcher from OpenCode's run-start event. Every plugin instance receives every event, so handled event IDs are deduplicated.
+Any run of a known child that the plugin did not start, such as a run started through the server API, starts a watcher from OpenCode's run-start event. Every plugin instance receives every event, so handled event IDs are deduplicated.
 
 During shutdown, a session outcome can still describe the previous run. The coordinator checks the newest assistant message's error before trusting that field.
 
 ## Worktree isolation
 
-`subagent` requires a clean parent checkout, asks OpenCode to create a worktree so it lands in the configured directory and OpenCode's worktree inventory, and gives the detached worktree its own branch. OpenCode creates a child session in its parent's location regardless of the requested location. The plugin therefore moves the child into the worktree, waits for the move to apply, and checks the location before the first prompt.
+`subagent` requires a clean parent checkout and edit permission on the source checkout, asks OpenCode to create a worktree so it lands in the configured directory and OpenCode's worktree inventory, and gives the detached worktree its own branch. OpenCode creates a child session in its parent's location regardless of the requested location. The plugin therefore moves the child into the worktree, waits for the move to apply, and checks the location before the first prompt.
 
-`subagent_apply` works with git directly:
+`subagent_apply` works with git directly. Before running `patch`, `cherry-pick`, or `merge`, the plugin checks edit permission on every source-checkout path the action can change, including both sides of a rename. `discard` checks edit permission on the worktree path. `inspect` is read-only.
 
 - `inspect` reports pending changes without touching the parent checkout.
 - `patch` applies every change since the starting commit, committed or uncommitted.

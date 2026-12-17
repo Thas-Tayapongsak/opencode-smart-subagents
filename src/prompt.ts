@@ -7,13 +7,13 @@ export const CHILD_TOOLS = ["message_parent", "ask_parent", "list_peers", "messa
 export const SUBAGENT_DESCRIPTION = [
   "Start a subagent in a child session, or continue one by passing its sessionID.",
   "Delegate only when the user asks for subagents, delegation, or parallel work.",
-  "Foreground (the default) waits for the child and returns its final report. With background=true the call returns at once and the report arrives later as a message; don't poll for it.",
+  "Foreground (the default) waits for a child that is not running and returns its final report; continuing a running child steers it and returns at once. With background=true the call returns at once and the report arrives later as a message; don't poll for it.",
   "A new child sees only its prompt unless fork_turns is set, so state the goal, relevant paths and facts, allowed scope, and the report you expect.",
   "While it works, a child can send you updates and questions. Steer it or answer with subagent_message.",
 ].join("\n");
 
 export const BATCH_DESCRIPTION =
-  "Start several independent background subagents at once. Either all of them start or none do. Each report arrives as its own message; don't poll for them.";
+  "Start several independent background subagents at once. If one fails to start, already-started children are interrupted and the call returns an error. Each report arrives as its own message; don't poll for them.";
 
 export const PARAM = {
   agent: "Subagent to run, from the list of available subagents.",
@@ -48,7 +48,7 @@ export const MESSAGE_DESCRIPTION =
 export const STATUS_DESCRIPTION =
   "Show your subagents' status and pending questions, plus the latest output of any you name. It never waits. Use it when the user asks, when a child seems stuck, or when a coordination decision depends on it; results arrive on their own.";
 
-export const STOP_DESCRIPTION = "Stop running subagents. Their sessions and partial work are kept, and they can be continued later.";
+export const STOP_DESCRIPTION = "Stop running or waiting subagents. Their sessions and partial work are kept, and they can be continued later.";
 
 export const APPLY_DESCRIPTION =
   "Inspect, patch, cherry-pick, merge, or permanently discard the worktree of a finished subagent. Cherry-pick and merge are tried in a temporary worktree first, so a conflict leaves your checkout unchanged.";
@@ -67,7 +67,7 @@ export const MESSAGE_PEER_DESCRIPTION =
 export const CHILD_SYSTEM_NOTE = [
   "You are a subagent working for a parent session, which sees only your final message and the messages you send it.",
   "Make your final message a complete report: what you did, what you found, what you verified, and anything left open.",
-  "You cannot start subagents. When a decision belongs to the parent, ask with ask_parent and end your turn.",
+  `You do not get these parent tools: ${PARENT_TOOLS.join(", ")}. When a decision belongs to the parent, ask with ask_parent and end your turn.`,
 ].join(" ");
 
 export const CHILD_PROMPT_PREFIX = "You are a subagent spawned by another session.";
@@ -113,7 +113,7 @@ export function foregroundQuestion(id: string, question: string) {
     `<subagent_question sessionID="${id}">`,
     question,
     "</subagent_question>",
-    "The subagent paused for your answer and now continues in the background. Answer with subagent_message; its report will arrive as a message.",
+    "The subagent paused for your answer and now waits as a background child. Answer with subagent_message; its report will arrive as a message.",
   ].join("\n");
 }
 

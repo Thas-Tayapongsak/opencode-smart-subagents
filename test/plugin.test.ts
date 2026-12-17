@@ -10,7 +10,7 @@ import plugin, { readSkill } from "../src/index.ts";
 import { buildChildPrompt, forkTranscript, latestError, latestReport, parseForkTurns, type ContextMessage } from "../src/messages.ts";
 import { parseModelRef, readSettings } from "../src/options.ts";
 import { CHILD_SYSTEM_NOTE, CHILD_TOOLS, PARENT_TOOLS } from "../src/prompt.ts";
-import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree } from "../src/worktree.ts";
+import { cleanRepoRoot, deleteWorktreeBranch, describeWorktree, inspectWorktree, integrateWorktree, patchWorktree, worktreeChangedFiles } from "../src/worktree.ts";
 
 // ---------- helpers ----------
 
@@ -596,6 +596,32 @@ test("a detached worktree gets its own branch, and patch applies uncommitted cha
   }
 });
 
+test("worktree inspection reports both sides of renames and raw non-ASCII paths", async () => {
+  const scratch = scratchRepo();
+  try {
+    fs.mkdirSync(path.join(scratch.repo, "protected"));
+    fs.writeFileSync(path.join(scratch.repo, "protected", "secret.txt"), "secret\n");
+    git(scratch.repo, "add", "-A");
+    git(scratch.repo, "commit", "-qm", "add protected");
+    const info = await describeWorktree(scratch.repo, scratch.addWorktree("wt-rename"), "project");
+    git(info.path, "mv", "protected/secret.txt", "public.txt");
+    git(info.path, "commit", "-qm", "rename secret");
+    fs.mkdirSync(path.join(info.path, "protected"), { recursive: true });
+    fs.writeFileSync(path.join(info.path, "protected", "café.txt"), "cafe\n");
+    const expected = ["protected/secret.txt", "public.txt", "protected/café.txt"];
+    const reports = [
+      (await inspectWorktree(info)).files,
+      await worktreeChangedFiles(info, "patch"),
+      await worktreeChangedFiles(info, "cherry-pick"),
+    ];
+    for (const files of reports) {
+      for (const file of expected) assert.ok(files.includes(file), `expected ${file} in ${files.join(", ")}`);
+    }
+  } finally {
+    scratch.cleanup();
+  }
+});
+
 test("merge and cherry-pick commit the worktree's changes and integrate them", async () => {
   const scratch = scratchRepo();
   try {
@@ -757,6 +783,47 @@ test("mutating apply actions require edit permission on the source checkout", as
         scratch.cleanup();
       }
     }
+  }
+});
+
+test("apply requests edit permission for renamed and non-ASCII protected paths", async () => {
+  resetState();
+  const scratch = scratchRepo();
+  try {
+    fs.mkdirSync(path.join(scratch.repo, "protected"));
+    fs.writeFileSync(path.join(scratch.repo, "protected", "secret.txt"), "secret\n");
+    git(scratch.repo, "add", "-A");
+    git(scratch.repo, "commit", "-qm", "add protected");
+    const fake = fakeContext();
+    fake.addSession({ id: "ses_parent", location: scratch.repo });
+    const worktree = await describeWorktree(scratch.repo, scratch.addWorktree("wt-protected"), "project");
+    git(worktree.path, "mv", "protected/secret.txt", "public.txt");
+    git(worktree.path, "commit", "-qm", "rename secret");
+    fs.mkdirSync(path.join(worktree.path, "protected"), { recursive: true });
+    fs.writeFileSync(path.join(worktree.path, "protected", "café.txt"), "cafe\n");
+    const error = Object.assign(new Error("edit permission denied"), { type: "permission_denied" });
+    fake.setPermission((request) => {
+      if (request.action === "edit" && request.resources?.includes("protected/secret.txt")) throw error;
+    });
+    state().records.set("ses_kid", record("ses_kid", { status: "completed", worktree }));
+    const { tool, cleanup } = await setupPlugin(fake);
+    try {
+      await rejectsExactly(
+        tool("subagent_apply").execute({ sessionID: "ses_kid", action: "patch" }, toolContext("ses_parent")),
+        error,
+        "patch rejects when a rename source path is protected",
+      );
+      const edits = fake.permissionAssertions.filter((request) => request.action === "edit");
+      assert.equal(edits.length, 1);
+      const expected = ["protected/secret.txt", "public.txt", "protected/café.txt"].map(forwardSlashes).sort();
+      assert.deepEqual([...edits[0].resources].sort(), expected);
+      assert.equal(fs.existsSync(path.join(scratch.repo, "protected", "secret.txt")), true, "source keeps the rename source");
+      assert.equal(fs.existsSync(path.join(scratch.repo, "public.txt")), false, "source does not gain the rename destination");
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  } finally {
+    scratch.cleanup();
   }
 });
 

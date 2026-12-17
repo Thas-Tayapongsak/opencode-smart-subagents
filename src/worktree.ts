@@ -34,16 +34,21 @@ function exec(args: string[]): Promise<ExecResult> {
   });
 }
 
-async function git(args: string[]): Promise<string> {
+async function gitRaw(args: string[]): Promise<string> {
   const result = await exec(args);
   if (result.code !== 0) {
     const detail = (result.stderr || result.stdout).trim();
     throw new Error(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`);
   }
-  return result.stdout.trim();
+  return result.stdout;
+}
+
+async function git(args: string[]): Promise<string> {
+  return (await gitRaw(args)).trim();
 }
 
 const lines = (text: string) => text.split(/\r?\n/).filter(Boolean);
+const nulPaths = (text: string) => text.split("\0").filter(Boolean);
 
 /** The repository root of `directory`, after checking that it has no uncommitted or untracked changes. */
 export async function cleanRepoRoot(directory: string): Promise<string> {
@@ -70,8 +75,8 @@ export async function describeWorktree(repoRoot: string, directory: string, proj
 
 export async function inspectWorktree(info: WorktreeInfo) {
   const status = await git(["-C", info.path, "status", "--porcelain", "--untracked-files=all"]);
-  const changed = lines(await git(["-C", info.path, "diff", "--name-only", info.baseCommit]));
-  const untracked = lines(status).filter((line) => line.startsWith("?? ")).map((line) => line.slice(3));
+  const changed = nulPaths(await gitRaw(["-C", info.path, "diff", "--name-only", "-z", "--no-renames", info.baseCommit]));
+  const untracked = nulPaths(await gitRaw(["-C", info.path, "ls-files", "--others", "--exclude-standard", "-z"]));
   const commits = info.branch === "HEAD" ? [] : lines(await git(["-C", info.repoRoot, "rev-list", "--reverse", `${info.baseCommit}..${info.branch}`]));
   return { dirty: !!status, files: [...new Set([...changed, ...untracked])], commits };
 }
@@ -80,7 +85,7 @@ export async function inspectWorktree(info: WorktreeInfo) {
 export async function worktreeChangedFiles(info: WorktreeInfo, action: "patch" | "cherry-pick" | "merge"): Promise<string[]> {
   const files = new Set((await inspectWorktree(info)).files);
   if (action !== "patch" && info.branch !== "HEAD") {
-    const touched = lines(await git(["-C", info.repoRoot, "log", "--format=", "--name-only", `${info.baseCommit}..${info.branch}`]));
+    const touched = nulPaths(await gitRaw(["-C", info.repoRoot, "log", "--format=", "--name-only", "-z", "--no-renames", `${info.baseCommit}..${info.branch}`]));
     for (const file of touched) files.add(file);
   }
   return [...files].sort();
@@ -92,7 +97,7 @@ export async function patchWorktree(info: WorktreeInfo) {
   const diff = await exec(["-C", info.path, "diff", "--binary", info.baseCommit]);
   if (diff.code !== 0) throw new Error(`git diff failed: ${diff.stderr.trim()}`);
   if (!diff.stdout.trim()) return { changed: false, files: [] as string[] };
-  const files = lines(await git(["-C", info.path, "diff", "--name-only", info.baseCommit]));
+  const files = nulPaths(await gitRaw(["-C", info.path, "diff", "--name-only", "-z", "--no-renames", info.baseCommit]));
   const patchFile = path.join(os.tmpdir(), `opencode-subagent-${randomUUID()}.patch`);
   await fs.writeFile(patchFile, diff.stdout, { mode: 0o600 });
   try {

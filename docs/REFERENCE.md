@@ -96,7 +96,7 @@ This section covers the compatibility registry, runtime warning, and the result 
 - `subagent` keeps OpenCode's built-in tool name and every input field that tool accepts.
 - The `subagent` tool result carries metadata fields `sessionID` and `status`. A foreground completion returns the report in `<subagent sessionID="..." state="completed">` ... `</subagent>` content with status `completed`; background starts, steering returns, and foreground question returns use status `running`.
 - `subagent_batch` result metadata carries `sessionIDs` and `status: "running"`.
-- Synthetic background result reports keep OpenCode's report message format and metadata fields `{ source: "subagent", childID, agent, state }`. The report text uses `<subagent sessionID="..." state="..." description="...">` followed by the report and closing `</subagent>`, where `state` is `completed`, `error`, or `cancelled`.
+- Synthetic background result reports carry metadata fields `{ source: "subagent", childID, agent, state }`. The report text uses `<subagent sessionID="..." state="..." description="...">` followed by the report and closing `</subagent>`, where `state` is `completed`, `error`, or `cancelled`. OpenCode 2.5.1's native subagent reports instead use `<background-result kind="subagent" ...>`.
 - Question messages sent to the parent use `<subagent_question sessionID="..." description="...">` followed by the question, closing `</subagent_question>`, and the waiting instruction, with metadata `{ source: "subagent-question", childID }`.
 - Update messages sent by `message_parent` use `<subagent_update sessionID="..." description="...">`, the update, and closing `</subagent_update>`, with metadata `{ source: "subagent-update", childID }`.
 - OpenCode finds the tool by name so it can append the list of available agents to the tool description.
@@ -110,7 +110,7 @@ This section is tied to the `@opencode/plugin` version in [package.json](../pack
 - `package.json`: keep `peerDependencies["@opencode/plugin"]` equal to `compatibility.json.peerRange` at the exact tested version. Keep `devDependencies["@opencode/plugin"]` equal to `compatibility.json.verifiedPluginApi`.
 - `Plugin.Context.app.version`: the plugin reads the running OpenCode version from this field for the startup compatibility warning. Confirm the field still exists and returns the running version.
 - `packages/core/src/tool/plugin/subagent.ts`: the built-in tool's name, input fields, result metadata, and its `context` hook that appends available agents.
-- `packages/core/src/session/subagent-completion.ts`: the report message format and metadata the plugin mirrors.
+- `packages/core/src/session/subagent-completion.ts`: the native report message format and metadata. OpenCode 2.5.1 uses `<background-result kind="subagent" ...>`; this plugin's synthetic reports keep the older `<subagent ...>` format.
 - `packages/core/src/plugin/host.ts`: `session.create` ignoring `location` when `parentID` is set, and which session methods the plugin context exposes.
 - `packages/core/src/session.ts`: explicit `permissions` on `session.create` replacing the parent's permissions.
 - `packages/core/src/tool/plugin/opencode.ts` and `packages/core/src/tool/runtime.ts`: the `opencode` namespace tool names and the `<namespace>_<tool>` effective names that child denials match.

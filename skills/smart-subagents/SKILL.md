@@ -5,7 +5,7 @@ description: Use only when the user explicitly asks OpenCode to use subagents, d
 
 # Smart subagents
 
-Each subagent is an OpenCode child session with its own context window. It cannot start subagents of its own, and the user can open it like any other session.
+Each subagent is an OpenCode child session with its own context window. It does not get the parent-only plugin tools, and the user can read its transcript.
 
 ## Activation boundary
 
@@ -14,11 +14,11 @@ Delegate only when the user explicitly asks for it. Task size or convenience is 
 ## Choose the operation
 
 - `subagent` starts one child. Foreground, the default, waits and returns the child's report; use it for a short task whose answer you need before going on. `background: true` returns at once; use it for work that can run while you do something else.
-- `subagent_batch` starts several independent background children. Either all of them start or none do.
+- `subagent_batch` starts several independent background children. If one fails to start, already-started children are interrupted and the call returns an error.
 - `subagent_message` steers a running child, answers a child's question, or gives an idle child its next task. Use it instead of starting a duplicate.
 - To continue a finished child in the foreground, or with a different agent or model, call `subagent` with its `sessionID`. The child keeps its full session history.
 - `subagent_status` lists your children, their status, and pending questions, and shows the latest output of children you name. It never waits.
-- `subagent_stop` stops exact running children and keeps their sessions.
+- `subagent_stop` stops exact running or waiting children and keeps their sessions.
 
 ## Wait by notification
 

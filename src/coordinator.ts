@@ -167,7 +167,7 @@ export function watch(ctx: Ctx, id: string) {
 }
 
 /**
- * A run of a known child that the plugin did not start, such as the user typing into the child's session, gets a
+ * A run of a known child that the plugin did not start, such as one started through the server API, gets a
  * watcher too, so its report still reaches the parent.
  */
 export function handleEvent(ctx: Ctx, event: { id?: string; type: string; data?: unknown }) {
