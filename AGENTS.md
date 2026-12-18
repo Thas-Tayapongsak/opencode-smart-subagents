@@ -25,6 +25,10 @@ An OpenCode 2 plugin that replaces the built-in `subagent` tool with two-way sub
 - Users define agent descriptions, models, and permissions in OpenCode configuration. Resolve the selected agent with `ctx.agent.get({ agentID })` and pass its id when creating a child session.
 - Do not add plugin options, config, or tool inputs for profiles, tiers, or model presets. The `capability` field only narrows one child's permissions for a call.
 
+## Compatibility verification
+
+Before editing [compatibility.json](compatibility.json) or closing a compatibility issue, follow [Upgrading OpenCode](docs/DEVELOPMENT.md#upgrading-opencode). Editing the registry records verification; it does not perform it.
+
 ## Validation gate
 
 Run `mise exec -- bun run validate` before every commit. The full command list and the package-check trigger are in [docs/REFERENCE.md](docs/REFERENCE.md#commands).
