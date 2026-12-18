@@ -11,14 +11,14 @@ import {
   patchWorktree,
   worktreeChangedFiles,
 } from "../src/worktree.ts";
-import { git, readText, scratchRepo } from "./support/git.ts";
+import { forwardSlashes, git, readText, scratchRepo } from "./support/git.ts";
 
 test("worktree isolation needs a clean checkout", async () => {
   const scratch = scratchRepo();
   try {
     assert.equal(
-      path.resolve(await cleanRepoRoot(scratch.repo)),
-      path.resolve(scratch.repo),
+      forwardSlashes(await cleanRepoRoot(scratch.repo)),
+      forwardSlashes(scratch.repo),
     );
     fs.writeFileSync(path.join(scratch.repo, "new.txt"), "x");
     await assert.rejects(cleanRepoRoot(scratch.repo), /clean checkout/);

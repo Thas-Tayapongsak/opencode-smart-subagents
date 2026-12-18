@@ -17,6 +17,8 @@ export function scratchRepo() {
   const repo = path.join(root, "repo");
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "core.autocrlf", "false");
+  git(repo, "config", "core.eol", "lf");
   fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "init");
